@@ -1,7 +1,3 @@
-## ⚠️警告
-
-由于项目所有者换设备出了，在 `7f8b488` 的提交后的更改可能得不到测试验证，请自行测试，有问题请在 [issues](https://github.com/GhfunNiHe/sheng-fedora-packages/issues) 提出
-
 ## 构建和下载
 
 `u-boot` 分支保留 U-Boot 的 extlinux 启动流程，不使用 ESP，内核为 7.3.4。本 fork 只构建并发布 `kernel-sm8550`；设备包和 ESP 内核仍由 [GhfunNiHe/sheng-fedora-packages](https://github.com/GhfunNiHe/sheng-fedora-packages) 发布。
