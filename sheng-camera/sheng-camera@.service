@@ -1,0 +1,9 @@
+[Unit]
+Description=Sheng camera bridge on /dev/%I
+BindsTo=dev-%i.device
+After=dev-%i.device
+
+[Service]
+ExecStart=/usr/libexec/sheng-camera /dev/%I
+Restart=on-failure
+RestartSec=3

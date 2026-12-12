@@ -1,0 +1,13 @@
+# Load the loopback module once the camera sensors have registered.
+ACTION=="add", SUBSYSTEM=="video4linux", KERNEL=="v4l-subdev*", ATTR{name}=="ov32d40 *|s5kjn1 *", RUN{builtin}+="kmod load v4l2loopback"
+
+# Start the bridge for each loopback output.
+SUBSYSTEM!="video4linux", GOTO="sheng_camera_end"
+KERNEL!="video*", GOTO="sheng_camera_end"
+ATTR{name}!="Sheng Front|Sheng Rear Main", GOTO="sheng_camera_end"
+TAG+="systemd", ENV{SYSTEMD_WANTS}+="sheng-camera@%k.service"
+# PipeWire probes on first access.  Grant desktop access once the bridge's
+# first write has switched this exclusive-caps device to capture mode.
+ENV{ID_V4L_CAPABILITIES}!="*:capture:*", MODE="0600", TAG-="uaccess"
+ENV{ID_V4L_CAPABILITIES}=="*:capture:*", MODE="0660", TAG+="uaccess"
+LABEL="sheng_camera_end"
