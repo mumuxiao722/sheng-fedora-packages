@@ -39,6 +39,16 @@ kernel update is delivered by dnf without re-flashing a boot image. Built from
 source archive with commit hash resolved from the upstream tag
 (e.g. %{KERNEL_VER}-%{PLATFORM_NAME}-gXXXXXXXXX).
 
+%package devel
+Summary:        Development files for kernel-%{PLATFORM_NAME}
+Requires:       kernel-%{PLATFORM_NAME} = %{version}-%{release}
+Provides:       kernel-devel = %{version}-%{release}
+
+%description devel
+Prepared kernel build tree for building external modules (v4l2loopback and
+other akmods) against this kernel.  Installed at /usr/src/kernels/<uname -r>
+with the same layout as Fedora's kernel-devel.
+
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
 %patch -P0 -P1 -P2 -p1 -F0
@@ -97,11 +107,32 @@ install -Dm644 arch/arm64/boot/dts/qcom/sm8550-xiaomi-%{DEVICE_NAME}.dtb \
 install -Dm644 arch/arm64/boot/dts/qcom/sm8550-xiaomi-%{DEVICE_NAME}.dtb \
     %{buildroot}/usr/lib/modules/${KERNEL_RELEASE}/dtb/qcom/sm8550-xiaomi-%{DEVICE_NAME}.dtb
 
+# 4. External module build tree (same layout as Fedora's kernel-devel):
+#    akmods need the prepared headers, the built host tools and Module.symvers.
+DEVELROOT=%{buildroot}%{_usrsrc}/kernels/${KERNEL_RELEASE}
+mkdir -p "${DEVELROOT}"
+for f in Makefile Kbuild Kconfig .config Module.symvers System.map; do
+    if [ -e "$f" ]; then
+        cp -a "$f" "${DEVELROOT}/"
+    fi
+done
+mkdir -p "${DEVELROOT}/arch/arm64"
+for f in arch/arm64/Makefile arch/arm64/Kbuild; do
+    if [ -e "$f" ]; then
+        cp -a "$f" "${DEVELROOT}/arch/arm64/"
+    fi
+done
+cp -a arch/arm64/include "${DEVELROOT}/arch/arm64/"
+cp -a include scripts "${DEVELROOT}/"
+
 %files
 %license COPYING
 /boot/sm8550-xiaomi-%{DEVICE_NAME}-*.dtb
 /boot/vmlinuz-*
 /usr/lib/modules/*
+
+%files devel
+%{_usrsrc}/kernels/*
 
 %posttrans
 set -e
