@@ -4,9 +4,9 @@
 
 | Fedora | 内核工作流 | 下载入口 |
 | --- | --- | --- |
-| 44 | [fedora-44-kernel.yml](.github/workflows/fedora-44-kernel.yml) | [fedora-44-rpm](https://github.com/mumuxiao722/sheng-fedora-packages/releases/tag/fedora-44-rpm) |
-| 45 | [fedora-45-kernel.yml](.github/workflows/fedora-45-kernel.yml) | [fedora-45-rpm](https://github.com/mumuxiao722/sheng-fedora-packages/releases/tag/fedora-45-rpm) |
-| Rawhide | [fedora-rawhide-kernel.yml](.github/workflows/fedora-rawhide-kernel.yml) | [fedora-rawhide-rpm](https://github.com/mumuxiao722/sheng-fedora-packages/releases/tag/fedora-rawhide-rpm) |
+| 44 | [fedora-44-kernel.yml](.github/workflows/fedora-44-kernel.yml) | [fedora-44-rpm](https://github.com/mumuxiao722/sheng-fedora-packages/releases/tag/fedora-44-kernel) |
+| 45 | [fedora-45-kernel.yml](.github/workflows/fedora-45-kernel.yml) | [fedora-45-rpm](https://github.com/mumuxiao722/sheng-fedora-packages/releases/tag/fedora-45-kernel) |
+| Rawhide | [fedora-rawhide-kernel.yml](.github/workflows/fedora-rawhide-kernel.yml) | [fedora-rawhide-rpm](https://github.com/mumuxiao722/sheng-fedora-packages/releases/tag/fedora-rawhide-kernel) |
 
 工作流在 `u-boot` 分支上手动运行，或由 `kernel-sm8550/` 的 PR 触发；只有 `u-boot` 分支会发布，PR 只构建。SRPM 从对应运行的 `*-kernel-srpms` artifact 下载。Release 里只有 `kernel-sm8550-*.rpm`，安装后由包脚本把内核和 DTB 同步到 rootfs 的 `/boot/extlinux`，供 U-Boot sysboot 读取。ESP 方案请用上游的 Release，不要用这里的包。
 

@@ -13,7 +13,7 @@ attempt=${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is required}
 server=${GITHUB_SERVER_URL:-https://github.com}
 : "${GH_TOKEN:?GH_TOKEN is required}"
 
-case "$tag" in fedora-44-rpm|fedora-45-rpm|fedora-rawhide-rpm) ;; *) exit 1 ;; esac
+case "$tag" in fedora-44-kernel|fedora-45-kernel|fedora-rawhide-kernel) ;; *) exit 1 ;; esac
 
 files=()
 declare -A names=()
@@ -27,7 +27,7 @@ done < <(find "$artifacts" -type f -print0 | sort -z)
 ((${#files[@]})) || { echo "No kernel RPMs under $artifacts" >&2; exit 1; }
 
 version=${tag#fedora-}
-version=${version%-rpm}
+version=${version%-kernel}
 
 release=$(gh release view "$tag" --repo "$repo" --json assets,body 2>/dev/null) || {
     gh release create "$tag" --repo "$repo" --target "$sha" \

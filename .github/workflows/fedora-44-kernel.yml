@@ -111,4 +111,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          bash scripts/ci/publish-release.sh fedora-44-rpm artifacts
+          bash scripts/ci/publish-release.sh fedora-44-kernel artifacts
