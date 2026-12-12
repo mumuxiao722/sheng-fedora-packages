@@ -1,0 +1,68 @@
+name: Watch upstream kernel
+
+# Only sheng-fedora-packages is watched; its kernel-sm8550 path covers the
+# spec, extra config and patches used to build the kernel RPMs.  The open
+# tracking issue holds the last seen HEADs, so no repo variables are needed.
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare kernel-sm8550 heads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          upstream=GhfunNiHe/sheng-fedora-packages
+          repo=$GITHUB_REPOSITORY
+
+          get_sha() {
+            gh api "repos/$upstream/commits?sha=$1&path=kernel-sm8550&per_page=1" \
+              --jq '.[0].sha'
+          }
+
+          main_sha=$(get_sha main)
+          uboot_sha=$(get_sha u-boot)
+
+          issue_json=$(gh issue list --repo "$repo" --state open \
+            --search 'in:title "upstream kernel-sm8550 watch"' \
+            --json number,body --jq '.[0] // empty')
+          if [ -z "$issue_json" ]; then
+            gh issue create --repo "$repo" --title 'upstream kernel-sm8550 watch' \
+              --body "Last seen:"$'\n'"main: $main_sha"$'\n'"u-boot: $uboot_sha"
+            echo "created tracking issue: main=$main_sha u-boot=$uboot_sha"
+            exit 0
+          fi
+
+          num=$(echo "$issue_json" | jq -r '.number')
+          old_body=$(echo "$issue_json" | jq -r '.body')
+          old_main=$(echo "$old_body" | sed -n 's/^main: //p')
+          old_uboot=$(echo "$old_body" | sed -n 's/^u-boot: //p')
+
+          changed=""
+          body=""
+          if [ "$main_sha" != "$old_main" ]; then
+            changed="$changed main"
+            body+="- main: https://github.com/$upstream/compare/${old_main}...${main_sha}"$'\n'
+          fi
+          if [ "$uboot_sha" != "$old_uboot" ]; then
+            changed="$changed u-boot"
+            body+="- u-boot: https://github.com/$upstream/compare/${old_uboot}...${uboot_sha}"$'\n'
+          fi
+
+          if [ -z "$changed" ]; then
+            echo "no change"
+            exit 0
+          fi
+
+          msg="upstream kernel-sm8550 changed:$changed"$'\n\n'"$body"$'\n'"Rebuild the non-ESP kernel on the u-boot branch and update the U-Boot Kernel releases."
+          gh issue comment "$num" --repo "$repo" --body "$msg"
+          gh issue edit "$num" --repo "$repo" --body "Last seen:"$'\n'"main: $main_sha"$'\n'"u-boot: $uboot_sha"
