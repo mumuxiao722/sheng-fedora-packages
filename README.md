@@ -4,15 +4,15 @@
 
 ## 构建和下载
 
-`u-boot` 分支保留 U-Boot 的 extlinux 启动流程，内核更新为 7.3.4。普通 RPM 和内核分别构建，相关文件的推送和 PR 会自动触发；也可手动运行工作流并选择 `u-boot` 分支。
+`u-boot` 分支保留 U-Boot 的 extlinux 启动流程，不使用 ESP，内核为 7.3.4。本 fork 只构建并发布 `kernel-sm8550`；设备包和 ESP 内核仍由 [GhfunNiHe/sheng-fedora-packages](https://github.com/GhfunNiHe/sheng-fedora-packages) 发布。
 
-| Fedora | 普通 RPM 工作流 | 内核工作流 |
+| Fedora | 内核工作流 | 下载入口 |
 | --- | --- | --- |
-| 44 | [fedora-44.yml](.github/workflows/fedora-44.yml) | [fedora-44-kernel.yml](.github/workflows/fedora-44-kernel.yml) |
-| 45 | [fedora-45.yml](.github/workflows/fedora-45.yml) | [fedora-45-kernel.yml](.github/workflows/fedora-45-kernel.yml) |
-| Rawhide | [fedora-rawhide.yml](.github/workflows/fedora-rawhide.yml) | [fedora-rawhide-kernel.yml](.github/workflows/fedora-rawhide-kernel.yml) |
+| 44 | [fedora-44-kernel.yml](.github/workflows/fedora-44-kernel.yml) | [fedora-44-rpm](https://github.com/mumuxiao722/sheng-fedora-packages/releases/tag/fedora-44-rpm) |
+| 45 | [fedora-45-kernel.yml](.github/workflows/fedora-45-kernel.yml) | [fedora-45-rpm](https://github.com/mumuxiao722/sheng-fedora-packages/releases/tag/fedora-45-rpm) |
+| Rawhide | [fedora-rawhide-kernel.yml](.github/workflows/fedora-rawhide-kernel.yml) | [fedora-rawhide-rpm](https://github.com/mumuxiao722/sheng-fedora-packages/releases/tag/fedora-rawhide-rpm) |
 
-从 Actions 运行的 artifacts 下载 RPM 和 SRPM。此分支的内核产物是 `kernel-sm8550` RPM；安装后由包脚本把内核和 DTB 同步到 ESP，供 U-Boot 加载。仓库的三个动态 Release 对应 `main` 构建。
+工作流在 `u-boot` 分支上手动运行，或由 `kernel-sm8550/` 的 PR 触发；只有 `u-boot` 分支会发布，PR 只构建。SRPM 从对应运行的 `*-kernel-srpms` artifact 下载。Release 里只有 `kernel-sm8550-*.rpm`，安装后由包脚本把内核和 DTB 同步到 rootfs 的 `/boot/extlinux`，供 U-Boot sysboot 读取。ESP 方案请用上游的 Release，不要用这里的包。
 
 ## 依赖：libssc 来自 Terra 或 pocketblue/common，iio-sensor-proxy 来自 pocketblue/common
 

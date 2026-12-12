@@ -87,13 +87,13 @@ jobs:
   release:
     name: Update Fedora 44 release
     needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/u-boot'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
     concurrency:
-      group: release-fedora-44-rpm
+      group: release-fedora-44-kernel
       cancel-in-progress: false
       queue: max
     steps:
@@ -111,4 +111,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          bash scripts/ci/publish-release.sh fedora-44-rpm kernel artifacts
+          bash scripts/ci/publish-release.sh fedora-44-rpm artifacts
