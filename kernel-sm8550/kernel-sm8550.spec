@@ -10,7 +10,7 @@
 %global V4L2LOOPBACK_VER 0.15.4
 
 Version:         %{KERNEL_RPMVER}
-Release:         42.%{DEVICE_NAME}%{?dist}
+Release:         43.%{DEVICE_NAME}%{?dist}
 ExclusiveArch:  aarch64
 Name:            kernel-%{PLATFORM_NAME}
 Summary:         Mainline Linux kernel for %{PLATFORM_NAME} devices (U-Boot boot)
@@ -39,6 +39,7 @@ Patch14:         0020-asoc-wcd938x-test-inject.patch
 Patch15:         0021-asoc-wcd938x-test-trigger.patch
 Patch16:         0015-clk-core-skip-unused-parent-powerup.patch
 Patch17:         0016-clk-qcom-dispcc-enable-rcg-parents.patch
+Patch18:         0017-clk-core-orphan-reparent.patch
 
 # Drop this suffix with the probe fixes (Patch4 through Patch6) on rebase.
 %if "%{KERNEL_TAG}" == "7.3.4"
@@ -73,7 +74,7 @@ with the same layout as Fedora's kernel-devel.
 
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
-%patch -P0 -P1 -P2 -P3 -P4 -P5 -P6 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P17 -p1 -F0
+%patch -P0 -P1 -P2 -P3 -P4 -P5 -P6 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P17 -P18 -p1 -F0
 
 # Unpack the out-of-tree v4l2loopback source next to the kernel tree.  Fedora
 # keeps out-of-tree modules inside the kernel package (see

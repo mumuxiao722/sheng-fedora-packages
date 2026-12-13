@@ -1,0 +1,102 @@
+diff --git a/drivers/clk/clk.c b/drivers/clk/clk.c
+--- a/drivers/clk/clk.c
++++ b/drivers/clk/clk.c
+@@ -2162,7 +2162,8 @@
+ }
+ 
+ static struct clk_core *__clk_set_parent_before(struct clk_core *core,
+-					   struct clk_core *parent)
++					   struct clk_core *parent,
++					   bool enable_parents)
+ {
+ 	unsigned long flags;
+ 	struct clk_core *old_parent = core->parent;
+@@ -2187,8 +2188,12 @@
+ 	 * See also: Comment for clk_set_parent() below.
+ 	 */
+ 
+-	/* enable old_parent & parent if CLK_OPS_PARENT_ENABLE is set */
+-	if (core->flags & CLK_OPS_PARENT_ENABLE) {
++	/*
++	 * Enable old_parent & parent if CLK_OPS_PARENT_ENABLE is set, unless
++	 * only the software topology is updated: no clock op runs in that
++	 * case, and the parents may not be initialised yet.
++	 */
++	if ((core->flags & CLK_OPS_PARENT_ENABLE) && enable_parents) {
+ 		clk_core_prepare_enable(old_parent);
+ 		clk_core_prepare_enable(parent);
+ 	}
+@@ -2209,7 +2214,8 @@
+ 
+ static void __clk_set_parent_after(struct clk_core *core,
+ 				   struct clk_core *parent,
+-				   struct clk_core *old_parent)
++				   struct clk_core *old_parent,
++				   bool enable_parents)
+ {
+ 	/*
+ 	 * Finish the migration of prepare state and undo the changes done
+@@ -2221,7 +2227,7 @@
+ 	}
+ 
+ 	/* re-balance ref counting if CLK_OPS_PARENT_ENABLE is set */
+-	if (core->flags & CLK_OPS_PARENT_ENABLE) {
++	if ((core->flags & CLK_OPS_PARENT_ENABLE) && enable_parents) {
+ 		clk_core_disable_unprepare(parent);
+ 		clk_core_disable_unprepare(old_parent);
+ 	}
+@@ -2234,7 +2240,7 @@
+ 	int ret = 0;
+ 	struct clk_core *old_parent;
+ 
+-	old_parent = __clk_set_parent_before(core, parent);
++	old_parent = __clk_set_parent_before(core, parent, true);
+ 
+ 	trace_clk_set_parent(core, parent);
+ 
+@@ -2249,12 +2255,12 @@
+ 		clk_reparent(core, old_parent);
+ 		clk_enable_unlock(flags);
+ 
+-		__clk_set_parent_after(core, old_parent, parent);
++		__clk_set_parent_after(core, old_parent, parent, true);
+ 
+ 		return ret;
+ 	}
+ 
+-	__clk_set_parent_after(core, parent, old_parent);
++	__clk_set_parent_after(core, parent, old_parent, true);
+ 
+ 	return 0;
+ }
+@@ -2481,7 +2487,8 @@
+ 	}
+ 
+ 	if (core->new_parent && core->new_parent != core->parent) {
+-		old_parent = __clk_set_parent_before(core, core->new_parent);
++		old_parent = __clk_set_parent_before(core, core->new_parent,
++						     true);
+ 		trace_clk_set_parent(core, core->new_parent);
+ 
+ 		if (core->ops->set_rate_and_parent) {
+@@ -2494,7 +2501,8 @@
+ 		}
+ 
+ 		trace_clk_set_parent_complete(core, core->new_parent);
+-		__clk_set_parent_after(core, core->new_parent, old_parent);
++		__clk_set_parent_after(core, core->new_parent, old_parent,
++				       true);
+ 	}
+ 
+ 	if (core->flags & CLK_OPS_PARENT_ENABLE)
+@@ -3942,8 +3950,8 @@
+ 		 */
+ 		if (parent) {
+ 			/* update the clk tree topology */
+-			__clk_set_parent_before(orphan, parent);
+-			__clk_set_parent_after(orphan, parent, NULL);
++			__clk_set_parent_before(orphan, parent, false);
++			__clk_set_parent_after(orphan, parent, NULL, false);
+ 			__clk_recalc_accuracies(orphan);
+ 			__clk_recalc_rates(orphan, true, 0);
+ 
