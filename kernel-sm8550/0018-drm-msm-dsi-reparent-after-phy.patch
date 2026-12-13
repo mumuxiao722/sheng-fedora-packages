@@ -19,10 +19,12 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
  	int ret = 0;
  
  	msm_host->byte_intf_clk = msm_clk_get(pdev, "byte_intf");
-@@ -277,39 +281,33 @@
+@@ -275,41 +279,36 @@
+ 		ret = PTR_ERR(msm_host->byte_intf_clk);
+ 		pr_err("%s: can't find byte_intf clock. ret=%d\n",
  			__func__, ret);
- 	}
- 
+-	}
+-
 -	return ret;
 -}
 -
@@ -33,8 +35,9 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
 -
 -	ret = dsi_clk_init_6g_v2(msm_host);
 -	if (ret)
--		return ret;
--
+ 		return ret;
++	}
+ 
 -	msm_host->byte_src_clk = devm_clk_get(dev, "byte_src");
 +	/*
 +	 * The DISPCC byte and pixel RCGs can only be reparented to the DSI PHY
@@ -46,26 +49,26 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
  	if (IS_ERR(msm_host->byte_src_clk))
  		return dev_err_probe(dev, PTR_ERR(msm_host->byte_src_clk),
 -				     "can't get byte_src clock\n");
--
++				     "failed to get byte_src clock\n");
+ 
 -	msm_host->dsi_pll_byte_clk = devm_clk_get(dev, "dsi_pll_byte");
 -	if (IS_ERR(msm_host->dsi_pll_byte_clk))
 -		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_byte_clk),
 -				     "can't get dsi_pll_byte clock\n");
-+				     "failed to get byte_src clock\n");
- 
+-
 -	msm_host->pixel_src_clk = devm_clk_get(dev, "pixel_src");
 +	msm_host->pixel_src_clk = devm_clk_get_optional(dev, "pixel_src");
  	if (IS_ERR(msm_host->pixel_src_clk))
  		return dev_err_probe(dev, PTR_ERR(msm_host->pixel_src_clk),
 -				     "can't get pixel_src clock\n");
 +				     "failed to get pixel_src clock\n");
-+
+ 
+-	msm_host->dsi_pll_pixel_clk = devm_clk_get(dev, "dsi_pll_pixel");
 +	msm_host->dsi_pll_byte_clk = devm_clk_get_optional(dev, "dsi_pll_byte");
 +	if (IS_ERR(msm_host->dsi_pll_byte_clk))
 +		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_byte_clk),
 +				     "failed to get dsi_pll_byte clock\n");
- 
--	msm_host->dsi_pll_pixel_clk = devm_clk_get(dev, "dsi_pll_pixel");
++
 +	msm_host->dsi_pll_pixel_clk = devm_clk_get_optional(dev, "dsi_pll_pixel");
  	if (IS_ERR(msm_host->dsi_pll_pixel_clk))
  		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_pixel_clk),
@@ -77,13 +80,15 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
  }
  
  static int dsi_clk_init(struct msm_dsi_host *msm_host)
-@@ -383,10 +381,39 @@
+@@ -383,16 +382,62 @@
  
  int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host)
  {
 +	struct msm_dsi_host *clk_master = msm_host->clock_master;
  	unsigned long byte_intf_clk_rate;
  	long rounded_byte_clk_rate;
++	bool byte_pll_on = false;
++	bool pixel_pll_on = false;
  	int ret;
  
 +	if (!clk_master)
@@ -91,36 +96,82 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
 +
 +	/*
 +	 * The DISPCC byte and pixel RCGs can only be reparented to the DSI PHY
-+	 * PLLs while the PLLs run, so this cannot be done through
-+	 * assigned-clock-parents at probe time.  Do it here, where the PHY has
-+	 * already been enabled.  A bonded DSI slave is clocked by the PLLs of
-+	 * the clock master.
++	 * PLLs while the PLLs are running, and the PLLs are held in reset until
++	 * they are prepared.  Prepare them for the reparent and for the rate
++	 * changes below.  A bonded DSI slave is clocked by the PLLs of the
++	 * clock master.
 +	 */
 +	if (msm_host->byte_src_clk && clk_master->dsi_pll_byte_clk) {
-+		ret = clk_set_parent(msm_host->byte_src_clk,
-+				     clk_master->dsi_pll_byte_clk);
-+		if (ret)
++		ret = clk_prepare_enable(clk_master->dsi_pll_byte_clk);
++		if (ret) {
 +			dev_err(&msm_host->pdev->dev,
-+				"Failed to parent byte_src -> dsi_pll_byte: %d\n",
-+				ret);
++				"Failed to enable dsi_pll_byte: %d\n", ret);
++		} else {
++			byte_pll_on = true;
++			ret = clk_set_parent(msm_host->byte_src_clk,
++					     clk_master->dsi_pll_byte_clk);
++			if (ret)
++				dev_err(&msm_host->pdev->dev,
++					"Failed to parent byte_src -> dsi_pll_byte: %d\n",
++					ret);
++		}
 +	}
 +
 +	if (msm_host->pixel_src_clk && clk_master->dsi_pll_pixel_clk) {
-+		ret = clk_set_parent(msm_host->pixel_src_clk,
-+				     clk_master->dsi_pll_pixel_clk);
-+		if (ret)
++		ret = clk_prepare_enable(clk_master->dsi_pll_pixel_clk);
++		if (ret) {
 +			dev_err(&msm_host->pdev->dev,
-+				"Failed to parent pixel_src -> dsi_pll_pixel: %d\n",
-+				ret);
++				"Failed to enable dsi_pll_pixel: %d\n", ret);
++		} else {
++			pixel_pll_on = true;
++			ret = clk_set_parent(msm_host->pixel_src_clk,
++					     clk_master->dsi_pll_pixel_clk);
++			if (ret)
++				dev_err(&msm_host->pdev->dev,
++					"Failed to parent pixel_src -> dsi_pll_pixel: %d\n",
++					ret);
++		}
 +	}
 +
  	rounded_byte_clk_rate = clk_round_rate(msm_host->byte_clk,
  					       msm_host->byte_clk_rate);
  	if (rounded_byte_clk_rate < 0) {
-@@ -429,26 +456,6 @@
- 	return 0;
- }
+ 		pr_err("%s: failed to round byte clock rate, %ld\n",
+ 		       __func__, rounded_byte_clk_rate);
+-		return rounded_byte_clk_rate;
++		ret = rounded_byte_clk_rate;
++		goto out;
+ 	}
  
+ 	msm_host->byte_clk_rate = rounded_byte_clk_rate;
+@@ -404,13 +449,13 @@
+ 				  msm_host->byte_clk_rate);
+ 	if (ret) {
+ 		pr_err("%s: dev_pm_opp_set_rate failed %d\n", __func__, ret);
+-		return ret;
++		goto out;
+ 	}
+ 
+ 	ret = clk_set_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate);
+ 	if (ret) {
+ 		pr_err("%s: Failed to set rate pixel clk, %d\n", __func__, ret);
+-		return ret;
++		goto out;
+ 	}
+ 
+ 	if (msm_host->byte_intf_clk) {
+@@ -422,31 +467,17 @@
+ 		if (ret) {
+ 			pr_err("%s: Failed to set rate byte intf clk, %d\n",
+ 			       __func__, ret);
+-			return ret;
++			goto out;
+ 		}
+ 	}
+ 
+-	return 0;
+-}
+-
 -int dsi_link_clk_set_rate_6g_v2_9(struct msm_dsi_host *msm_host)
 -{
 -	struct device *dev = &msm_host->pdev->dev;
@@ -137,14 +188,18 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
 -	ret = clk_set_parent(msm_host->pixel_src_clk, msm_host->dsi_pll_pixel_clk);
 -	if (ret)
 -		dev_err(dev, "Failed to parent pixel_src -> dsi_pll_pixel: %d\n", ret);
--
++out:
++	if (pixel_pll_on)
++		clk_disable_unprepare(clk_master->dsi_pll_pixel_clk);
++	if (byte_pll_on)
++		clk_disable_unprepare(clk_master->dsi_pll_byte_clk);
+ 
 -	return dsi_link_clk_set_rate_6g(msm_host);
--}
--
++	return ret;
+ }
+ 
  int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host)
- {
- 	int ret;
-@@ -2404,6 +2411,14 @@
+@@ -2404,6 +2435,14 @@
  	msm_host->cphy_mode = src_phy->cphy_mode;
  }
  
