@@ -19,3 +19,12 @@ diff --git a/drivers/input/touchscreen/nt36532e/nt36xxx.c b/drivers/input/touchs
  	return count;
  }
  
+@@ -1637,7 +1637,7 @@
+ 	while (!ts->panel_on) {
+ 		if(retry_count > 5) {
+ 			ret = -EPROBE_DEFER;
+-			NVT_ERR("panel wait failed, ret=%d\n", ret);
++			NVT_LOG("panel wait failed, ret=%d\n", ret);
+ 			goto err_panelwait_failed;
+ 		}
+ 		NVT_LOG("panel is off, retry=%d\n", retry_count);
