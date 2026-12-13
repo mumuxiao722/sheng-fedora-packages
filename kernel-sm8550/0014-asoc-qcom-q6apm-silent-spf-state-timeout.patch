@@ -79,3 +79,15 @@ diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
  
  	return apm->state;
  }
+diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
+--- a/sound/soc/qcom/qdsp6/q6prm.c
++++ b/sound/soc/qcom/qdsp6/q6prm.c
+@@ -58,7 +58,7 @@
+ static int q6prm_send_cmd_sync(struct q6prm *prm, struct gpr_pkt *pkt, uint32_t rsp_opcode)
+ {
+ 	return audioreach_send_cmd_sync(prm->dev, prm->gdev, &prm->result, &prm->lock,
+-					NULL, &prm->wait, pkt, rsp_opcode);
++					NULL, &prm->wait, pkt, rsp_opcode, false);
+ }
+ 
+ static int q6prm_set_hw_core_req(struct device *dev, uint32_t hw_block_id, bool enable)
