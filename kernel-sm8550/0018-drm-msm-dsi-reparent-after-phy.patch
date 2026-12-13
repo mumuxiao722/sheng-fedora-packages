@@ -1,17 +1,7 @@
 diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
 --- a/drivers/gpu/drm/msm/dsi/dsi_host.c
 +++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
-@@ -128,6 +128,9 @@
- 	struct clk *dsi_pll_byte_clk;
- 	struct clk *dsi_pll_pixel_clk;
- 
-+	/* For bonded DSI, the host whose PHY PLLs clock this link */
-+	struct msm_dsi_host *clock_master;
-+
- 	unsigned long byte_clk_rate;
- 	bool byte_intf_clk_div_2;
- 	unsigned long pixel_clk_rate;
-@@ -268,6 +271,7 @@
+@@ -268,6 +268,7 @@
  int dsi_clk_init_6g_v2(struct msm_dsi_host *msm_host)
  {
  	struct platform_device *pdev = msm_host->pdev;
@@ -19,26 +9,13 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
  	int ret = 0;
  
  	msm_host->byte_intf_clk = msm_clk_get(pdev, "byte_intf");
-@@ -275,41 +279,36 @@
+@@ -275,8 +276,35 @@
  		ret = PTR_ERR(msm_host->byte_intf_clk);
  		pr_err("%s: can't find byte_intf clock. ret=%d\n",
  			__func__, ret);
--	}
--
--	return ret;
--}
--
--int dsi_clk_init_6g_v2_9(struct msm_dsi_host *msm_host)
--{
--	struct device *dev = &msm_host->pdev->dev;
--	int ret;
--
--	ret = dsi_clk_init_6g_v2(msm_host);
--	if (ret)
- 		return ret;
-+	}
++		return ret;
+ 	}
  
--	msm_host->byte_src_clk = devm_clk_get(dev, "byte_src");
 +	/*
 +	 * The DISPCC byte and pixel RCGs can only be reparented to the DSI PHY
 +	 * PLLs while the PLLs run, so platforms that reparent them at runtime
@@ -46,132 +23,99 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
 +	 * assigned-clock-parents and do not have them.
 +	 */
 +	msm_host->byte_src_clk = devm_clk_get_optional(dev, "byte_src");
- 	if (IS_ERR(msm_host->byte_src_clk))
- 		return dev_err_probe(dev, PTR_ERR(msm_host->byte_src_clk),
--				     "can't get byte_src clock\n");
++	if (IS_ERR(msm_host->byte_src_clk))
++		return dev_err_probe(dev, PTR_ERR(msm_host->byte_src_clk),
 +				     "failed to get byte_src clock\n");
- 
--	msm_host->dsi_pll_byte_clk = devm_clk_get(dev, "dsi_pll_byte");
--	if (IS_ERR(msm_host->dsi_pll_byte_clk))
--		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_byte_clk),
--				     "can't get dsi_pll_byte clock\n");
--
--	msm_host->pixel_src_clk = devm_clk_get(dev, "pixel_src");
++
 +	msm_host->pixel_src_clk = devm_clk_get_optional(dev, "pixel_src");
- 	if (IS_ERR(msm_host->pixel_src_clk))
- 		return dev_err_probe(dev, PTR_ERR(msm_host->pixel_src_clk),
--				     "can't get pixel_src clock\n");
++	if (IS_ERR(msm_host->pixel_src_clk))
++		return dev_err_probe(dev, PTR_ERR(msm_host->pixel_src_clk),
 +				     "failed to get pixel_src clock\n");
 +
 +	msm_host->dsi_pll_byte_clk = devm_clk_get_optional(dev, "dsi_pll_byte");
 +	if (IS_ERR(msm_host->dsi_pll_byte_clk))
 +		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_byte_clk),
 +				     "failed to get dsi_pll_byte clock\n");
- 
--	msm_host->dsi_pll_pixel_clk = devm_clk_get(dev, "dsi_pll_pixel");
++
 +	msm_host->dsi_pll_pixel_clk = devm_clk_get_optional(dev, "dsi_pll_pixel");
- 	if (IS_ERR(msm_host->dsi_pll_pixel_clk))
- 		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_pixel_clk),
--				     "can't get dsi_pll_pixel clock\n");
++	if (IS_ERR(msm_host->dsi_pll_pixel_clk))
++		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_pixel_clk),
 +				     "failed to get dsi_pll_pixel clock\n");
- 
--	return 0;
-+	return ret;
++
+ 	return ret;
  }
  
- static int dsi_clk_init(struct msm_dsi_host *msm_host)
-@@ -383,16 +382,62 @@
+@@ -289,25 +317,11 @@
+ 	if (ret)
+ 		return ret;
  
- int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host)
- {
-+	struct msm_dsi_host *clk_master = msm_host->clock_master;
- 	unsigned long byte_intf_clk_rate;
+-	msm_host->byte_src_clk = devm_clk_get(dev, "byte_src");
+-	if (IS_ERR(msm_host->byte_src_clk))
+-		return dev_err_probe(dev, PTR_ERR(msm_host->byte_src_clk),
+-				     "can't get byte_src clock\n");
+-
+-	msm_host->dsi_pll_byte_clk = devm_clk_get(dev, "dsi_pll_byte");
+-	if (IS_ERR(msm_host->dsi_pll_byte_clk))
+-		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_byte_clk),
+-				     "can't get dsi_pll_byte clock\n");
+-
+-	msm_host->pixel_src_clk = devm_clk_get(dev, "pixel_src");
+-	if (IS_ERR(msm_host->pixel_src_clk))
+-		return dev_err_probe(dev, PTR_ERR(msm_host->pixel_src_clk),
+-				     "can't get pixel_src clock\n");
+-
+-	msm_host->dsi_pll_pixel_clk = devm_clk_get(dev, "dsi_pll_pixel");
+-	if (IS_ERR(msm_host->dsi_pll_pixel_clk))
+-		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_pixel_clk),
+-				     "can't get dsi_pll_pixel clock\n");
++	if (!msm_host->byte_src_clk || !msm_host->pixel_src_clk ||
++	    !msm_host->dsi_pll_byte_clk || !msm_host->dsi_pll_pixel_clk) {
++		dev_err(dev, "missing DISPCC or DSI PHY PLL clocks\n");
++		return -ENODEV;
++	}
+ 
+ 	return 0;
+ }
+@@ -387,6 +401,35 @@
  	long rounded_byte_clk_rate;
-+	bool byte_pll_on = false;
-+	bool pixel_pll_on = false;
  	int ret;
  
-+	if (!clk_master)
-+		clk_master = msm_host;
-+
 +	/*
 +	 * The DISPCC byte and pixel RCGs can only be reparented to the DSI PHY
-+	 * PLLs while the PLLs are running, and the PLLs are held in reset until
-+	 * they are prepared.  Prepare them for the reparent and for the rate
-+	 * changes below.  A bonded DSI slave is clocked by the PLLs of the
-+	 * clock master.
++	 * PLLs while the PLLs are running.  The RCGs are marked with
++	 * CLK_OPS_PARENT_ENABLE, so the clock framework enables the PLL around
++	 * the mux update and, later, around the rate changes, after it has
++	 * programmed the PLL itself.
 +	 */
-+	if (msm_host->byte_src_clk && clk_master->dsi_pll_byte_clk) {
-+		ret = clk_prepare_enable(clk_master->dsi_pll_byte_clk);
++	if (msm_host->byte_src_clk && msm_host->dsi_pll_byte_clk) {
++		ret = clk_set_parent(msm_host->byte_src_clk,
++				     msm_host->dsi_pll_byte_clk);
 +		if (ret) {
 +			dev_err(&msm_host->pdev->dev,
-+				"Failed to enable dsi_pll_byte: %d\n", ret);
-+		} else {
-+			byte_pll_on = true;
-+			ret = clk_set_parent(msm_host->byte_src_clk,
-+					     clk_master->dsi_pll_byte_clk);
-+			if (ret)
-+				dev_err(&msm_host->pdev->dev,
-+					"Failed to parent byte_src -> dsi_pll_byte: %d\n",
-+					ret);
++				"Failed to parent byte_src -> dsi_pll_byte: %d\n",
++				ret);
++			return ret;
 +		}
 +	}
 +
-+	if (msm_host->pixel_src_clk && clk_master->dsi_pll_pixel_clk) {
-+		ret = clk_prepare_enable(clk_master->dsi_pll_pixel_clk);
++	if (msm_host->pixel_src_clk && msm_host->dsi_pll_pixel_clk) {
++		ret = clk_set_parent(msm_host->pixel_src_clk,
++				     msm_host->dsi_pll_pixel_clk);
 +		if (ret) {
 +			dev_err(&msm_host->pdev->dev,
-+				"Failed to enable dsi_pll_pixel: %d\n", ret);
-+		} else {
-+			pixel_pll_on = true;
-+			ret = clk_set_parent(msm_host->pixel_src_clk,
-+					     clk_master->dsi_pll_pixel_clk);
-+			if (ret)
-+				dev_err(&msm_host->pdev->dev,
-+					"Failed to parent pixel_src -> dsi_pll_pixel: %d\n",
-+					ret);
++				"Failed to parent pixel_src -> dsi_pll_pixel: %d\n",
++				ret);
++			return ret;
 +		}
 +	}
 +
  	rounded_byte_clk_rate = clk_round_rate(msm_host->byte_clk,
  					       msm_host->byte_clk_rate);
  	if (rounded_byte_clk_rate < 0) {
- 		pr_err("%s: failed to round byte clock rate, %ld\n",
- 		       __func__, rounded_byte_clk_rate);
--		return rounded_byte_clk_rate;
-+		ret = rounded_byte_clk_rate;
-+		goto out;
- 	}
+@@ -429,26 +472,6 @@
+ 	return 0;
+ }
  
- 	msm_host->byte_clk_rate = rounded_byte_clk_rate;
-@@ -404,13 +449,13 @@
- 				  msm_host->byte_clk_rate);
- 	if (ret) {
- 		pr_err("%s: dev_pm_opp_set_rate failed %d\n", __func__, ret);
--		return ret;
-+		goto out;
- 	}
- 
- 	ret = clk_set_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate);
- 	if (ret) {
- 		pr_err("%s: Failed to set rate pixel clk, %d\n", __func__, ret);
--		return ret;
-+		goto out;
- 	}
- 
- 	if (msm_host->byte_intf_clk) {
-@@ -422,31 +467,17 @@
- 		if (ret) {
- 			pr_err("%s: Failed to set rate byte intf clk, %d\n",
- 			       __func__, ret);
--			return ret;
-+			goto out;
- 		}
- 	}
- 
--	return 0;
--}
--
 -int dsi_link_clk_set_rate_6g_v2_9(struct msm_dsi_host *msm_host)
 -{
 -	struct device *dev = &msm_host->pdev->dev;
@@ -188,53 +132,17 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
 -	ret = clk_set_parent(msm_host->pixel_src_clk, msm_host->dsi_pll_pixel_clk);
 -	if (ret)
 -		dev_err(dev, "Failed to parent pixel_src -> dsi_pll_pixel: %d\n", ret);
-+out:
-+	if (pixel_pll_on)
-+		clk_disable_unprepare(clk_master->dsi_pll_pixel_clk);
-+	if (byte_pll_on)
-+		clk_disable_unprepare(clk_master->dsi_pll_byte_clk);
- 
+-
 -	return dsi_link_clk_set_rate_6g(msm_host);
-+	return ret;
- }
- 
+-}
+-
  int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host)
-@@ -2404,6 +2435,21 @@
- 	msm_host->cphy_mode = src_phy->cphy_mode;
- }
- 
-+void msm_dsi_host_set_clock_master(struct mipi_dsi_host *host,
-+				   struct mipi_dsi_host *master)
-+{
-+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
-+
-+	msm_host->clock_master = master ? to_msm_dsi_host(master) : msm_host;
-+}
-+
-+void msm_dsi_host_clear_clock_master(struct mipi_dsi_host *host)
-+{
-+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
-+
-+	msm_host->clock_master = NULL;
-+}
-+
- void msm_dsi_host_reset_phy(struct mipi_dsi_host *host)
  {
- 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 	int ret;
 diff --git a/drivers/gpu/drm/msm/dsi/dsi.h b/drivers/gpu/drm/msm/dsi/dsi.h
 --- a/drivers/gpu/drm/msm/dsi/dsi.h
 +++ b/drivers/gpu/drm/msm/dsi/dsi.h
-@@ -89,6 +89,9 @@
- void msm_dsi_host_unregister(struct mipi_dsi_host *host);
- void msm_dsi_host_set_phy_mode(struct mipi_dsi_host *host,
- 			struct msm_dsi_phy *src_phy);
-+void msm_dsi_host_set_clock_master(struct mipi_dsi_host *host,
-+				   struct mipi_dsi_host *master);
-+void msm_dsi_host_clear_clock_master(struct mipi_dsi_host *host);
- int msm_dsi_host_set_src_pll(struct mipi_dsi_host *host,
- 			struct msm_dsi_phy *src_phy);
- void msm_dsi_host_reset_phy(struct mipi_dsi_host *host);
-@@ -102,7 +105,6 @@
+@@ -102,7 +102,6 @@
  int msm_dsi_runtime_suspend(struct device *dev);
  int msm_dsi_runtime_resume(struct device *dev);
  int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host);
@@ -242,88 +150,15 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi.h b/drivers/gpu/drm/msm/dsi/dsi.h
  int dsi_link_clk_set_rate_v2(struct msm_dsi_host *msm_host);
  int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host);
  int dsi_link_clk_enable_v2(struct msm_dsi_host *msm_host);
-@@ -120,7 +122,6 @@
- int dsi_dma_base_get_v2(struct msm_dsi_host *msm_host, uint64_t *iova);
- int dsi_clk_init_v2(struct msm_dsi_host *msm_host);
- int dsi_clk_init_6g_v2(struct msm_dsi_host *msm_host);
--int dsi_clk_init_6g_v2_9(struct msm_dsi_host *msm_host);
- int dsi_calc_clk_rate_v2(struct msm_dsi_host *msm_host, bool is_bonded_dsi);
- int dsi_calc_clk_rate_6g(struct msm_dsi_host *msm_host, bool is_bonded_dsi);
- void msm_dsi_host_snapshot(struct msm_disp_state *disp_state, struct mipi_dsi_host *host);
 diff --git a/drivers/gpu/drm/msm/dsi/dsi_cfg.c b/drivers/gpu/drm/msm/dsi/dsi_cfg.c
 --- a/drivers/gpu/drm/msm/dsi/dsi_cfg.c
 +++ b/drivers/gpu/drm/msm/dsi/dsi_cfg.c
-@@ -284,17 +284,6 @@
- 	.calc_clk_rate = dsi_calc_clk_rate_6g,
+@@ -285,7 +285,7 @@
  };
  
--static const struct msm_dsi_host_cfg_ops msm_dsi_6g_v2_9_host_ops = {
+ static const struct msm_dsi_host_cfg_ops msm_dsi_6g_v2_9_host_ops = {
 -	.link_clk_set_rate = dsi_link_clk_set_rate_6g_v2_9,
--	.link_clk_enable = dsi_link_clk_enable_6g,
--	.link_clk_disable = dsi_link_clk_disable_6g,
--	.clk_init_ver = dsi_clk_init_6g_v2_9,
--	.tx_buf_alloc = dsi_tx_buf_alloc_6g,
--	.tx_buf_get = dsi_tx_buf_get_6g,
--	.tx_buf_put = dsi_tx_buf_put_6g,
--	.dma_base_get = dsi_dma_base_get_6g,
--	.calc_clk_rate = dsi_calc_clk_rate_6g,
--};
- 
- static const struct msm_dsi_cfg_handler dsi_cfg_handlers[] = {
- 	{MSM_DSI_VER_MAJOR_V2, MSM_DSI_V2_VER_MINOR_8064,
-@@ -342,9 +331,9 @@
- 	{MSM_DSI_VER_MAJOR_6G, MSM_DSI_6G_VER_MINOR_V2_8_0,
- 		&sm8650_dsi_cfg, &msm_dsi_6g_v2_host_ops},
- 	{MSM_DSI_VER_MAJOR_6G, MSM_DSI_6G_VER_MINOR_V2_9_0,
--		&sm8650_dsi_cfg, &msm_dsi_6g_v2_9_host_ops},
-+		&sm8650_dsi_cfg, &msm_dsi_6g_v2_host_ops},
- 	{MSM_DSI_VER_MAJOR_6G, MSM_DSI_6G_VER_MINOR_V2_10_0,
--		&kaanapali_dsi_cfg, &msm_dsi_6g_v2_9_host_ops},
-+		&kaanapali_dsi_cfg, &msm_dsi_6g_v2_host_ops},
- };
- 
- const struct msm_dsi_cfg_handler *msm_dsi_cfg_get(u32 major, u32 minor)
-diff --git a/drivers/gpu/drm/msm/dsi/dsi_manager.c b/drivers/gpu/drm/msm/dsi/dsi_manager.c
---- a/drivers/gpu/drm/msm/dsi/dsi_manager.c
-+++ b/drivers/gpu/drm/msm/dsi/dsi_manager.c
-@@ -81,6 +81,7 @@
- 		 */
- 		msm_dsi_phy_set_usecase(msm_dsi->phy, MSM_DSI_PHY_STANDALONE);
- 		msm_dsi_host_set_phy_mode(msm_dsi->host, msm_dsi->phy);
-+		msm_dsi_host_set_clock_master(msm_dsi->host, msm_dsi->host);
- 
- 		ret = msm_dsi_host_register(msm_dsi->host);
- 		if (ret)
-@@ -104,6 +105,15 @@
- 		msm_dsi_host_set_phy_mode(msm_dsi->host, msm_dsi->phy);
- 		msm_dsi_host_set_phy_mode(other_dsi->host, other_dsi->phy);
- 
-+		/*
-+		 * A bonded DSI slave is clocked by the PHY PLLs of the clock
-+		 * master, so both hosts have to reparent to it.
-+		 */
-+		msm_dsi_host_set_clock_master(master_link_dsi->host,
-+					      clk_master_dsi->host);
-+		msm_dsi_host_set_clock_master(slave_link_dsi->host,
-+					      clk_master_dsi->host);
-+
- 		/* Register slave host first, so that slave DSI device
- 		 * has a chance to probe, and do not block the master
- 		 * DSI device's probe.
-@@ -722,6 +732,16 @@
- void msm_dsi_manager_unregister(struct msm_dsi *msm_dsi)
- {
- 	struct msm_dsi_manager *msm_dsim = &msm_dsim_glb;
-+	int i;
-+
-+	/*
-+	 * The other host may reparent its clocks through this one, drop the
-+	 * reference before the host goes away.
-+	 */
-+	for (i = 0; i < DSI_MAX; i++) {
-+		if (msm_dsim->dsi[i] && msm_dsim->dsi[i] != msm_dsi)
-+			msm_dsi_host_clear_clock_master(msm_dsim->dsi[i]->host);
-+	}
- 
- 	if (msm_dsi->host)
- 		msm_dsi_host_unregister(msm_dsi->host);
++	.link_clk_set_rate = dsi_link_clk_set_rate_6g,
+ 	.link_clk_enable = dsi_link_clk_enable_6g,
+ 	.link_clk_disable = dsi_link_clk_disable_6g,
+ 	.clk_init_ver = dsi_clk_init_6g_v2_9,
