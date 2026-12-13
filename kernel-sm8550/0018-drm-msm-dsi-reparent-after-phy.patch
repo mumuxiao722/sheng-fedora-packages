@@ -62,13 +62,13 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
  		return dev_err_probe(dev, PTR_ERR(msm_host->pixel_src_clk),
 -				     "can't get pixel_src clock\n");
 +				     "failed to get pixel_src clock\n");
- 
--	msm_host->dsi_pll_pixel_clk = devm_clk_get(dev, "dsi_pll_pixel");
++
 +	msm_host->dsi_pll_byte_clk = devm_clk_get_optional(dev, "dsi_pll_byte");
 +	if (IS_ERR(msm_host->dsi_pll_byte_clk))
 +		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_byte_clk),
 +				     "failed to get dsi_pll_byte clock\n");
-+
+ 
+-	msm_host->dsi_pll_pixel_clk = devm_clk_get(dev, "dsi_pll_pixel");
 +	msm_host->dsi_pll_pixel_clk = devm_clk_get_optional(dev, "dsi_pll_pixel");
  	if (IS_ERR(msm_host->dsi_pll_pixel_clk))
  		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_pixel_clk),
@@ -199,7 +199,7 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
  }
  
  int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host)
-@@ -2404,6 +2435,14 @@
+@@ -2404,6 +2435,21 @@
  	msm_host->cphy_mode = src_phy->cphy_mode;
  }
  
@@ -211,22 +211,30 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_ho
 +	msm_host->clock_master = master ? to_msm_dsi_host(master) : msm_host;
 +}
 +
++void msm_dsi_host_clear_clock_master(struct mipi_dsi_host *host)
++{
++	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
++
++	msm_host->clock_master = NULL;
++}
++
  void msm_dsi_host_reset_phy(struct mipi_dsi_host *host)
  {
  	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 diff --git a/drivers/gpu/drm/msm/dsi/dsi.h b/drivers/gpu/drm/msm/dsi/dsi.h
 --- a/drivers/gpu/drm/msm/dsi/dsi.h
 +++ b/drivers/gpu/drm/msm/dsi/dsi.h
-@@ -89,6 +89,8 @@
+@@ -89,6 +89,9 @@
  void msm_dsi_host_unregister(struct mipi_dsi_host *host);
  void msm_dsi_host_set_phy_mode(struct mipi_dsi_host *host,
  			struct msm_dsi_phy *src_phy);
 +void msm_dsi_host_set_clock_master(struct mipi_dsi_host *host,
 +				   struct mipi_dsi_host *master);
++void msm_dsi_host_clear_clock_master(struct mipi_dsi_host *host);
  int msm_dsi_host_set_src_pll(struct mipi_dsi_host *host,
  			struct msm_dsi_phy *src_phy);
  void msm_dsi_host_reset_phy(struct mipi_dsi_host *host);
-@@ -102,7 +104,6 @@
+@@ -102,7 +105,6 @@
  int msm_dsi_runtime_suspend(struct device *dev);
  int msm_dsi_runtime_resume(struct device *dev);
  int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host);
@@ -234,7 +242,7 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi.h b/drivers/gpu/drm/msm/dsi/dsi.h
  int dsi_link_clk_set_rate_v2(struct msm_dsi_host *msm_host);
  int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host);
  int dsi_link_clk_enable_v2(struct msm_dsi_host *msm_host);
-@@ -120,7 +121,6 @@
+@@ -120,7 +122,6 @@
  int dsi_dma_base_get_v2(struct msm_dsi_host *msm_host, uint64_t *iova);
  int dsi_clk_init_v2(struct msm_dsi_host *msm_host);
  int dsi_clk_init_6g_v2(struct msm_dsi_host *msm_host);
@@ -302,3 +310,20 @@ diff --git a/drivers/gpu/drm/msm/dsi/dsi_manager.c b/drivers/gpu/drm/msm/dsi/dsi
  		/* Register slave host first, so that slave DSI device
  		 * has a chance to probe, and do not block the master
  		 * DSI device's probe.
+@@ -722,6 +732,16 @@
+ void msm_dsi_manager_unregister(struct msm_dsi *msm_dsi)
+ {
+ 	struct msm_dsi_manager *msm_dsim = &msm_dsim_glb;
++	int i;
++
++	/*
++	 * The other host may reparent its clocks through this one, drop the
++	 * reference before the host goes away.
++	 */
++	for (i = 0; i < DSI_MAX; i++) {
++		if (msm_dsim->dsi[i] && msm_dsim->dsi[i] != msm_dsi)
++			msm_dsi_host_clear_clock_master(msm_dsim->dsi[i]->host);
++	}
+ 
+ 	if (msm_dsi->host)
+ 		msm_dsi_host_unregister(msm_dsi->host);
