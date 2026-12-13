@@ -10,7 +10,7 @@
 %global V4L2LOOPBACK_VER 0.15.4
 
 Version:         %{KERNEL_RPMVER}
-Release:         17.%{DEVICE_NAME}%{?dist}
+Release:         18.%{DEVICE_NAME}%{?dist}
 ExclusiveArch:  aarch64
 Name:            kernel-%{PLATFORM_NAME}
 Summary:         Mainline Linux kernel for %{PLATFORM_NAME} devices (U-Boot boot)
@@ -33,7 +33,7 @@ Patch8:          0010-input-nvt-ts-quiet-thp-logs.patch
 Patch9:          0011-arm64-dts-qcom-sm8550-fix-swr2-ports.patch
 Patch10:         0012-arm64-dts-qcom-sm8550-xiaomi-sheng-dmic-rate.patch
 Patch11:         0013-asoc-wcd938x-dbg-impedance-ramp-error.patch
-Patch12:         0014-asoc-q6apm-wait-before-spf-state.patch
+Patch12:         0014-asoc-qcom-q6apm-silent-spf-state-timeout.patch
 
 # Drop this suffix with the probe fixes (Patch4 through Patch6) on rebase.
 %if "%{KERNEL_TAG}" == "7.3.4"
