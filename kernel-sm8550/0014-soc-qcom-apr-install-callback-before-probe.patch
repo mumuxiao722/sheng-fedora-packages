@@ -1,7 +1,36 @@
 diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
 --- a/drivers/soc/qcom/apr.c
 +++ b/drivers/soc/qcom/apr.c
-@@ -263,6 +263,7 @@
+@@ -259,10 +259,36 @@
+ 	return 0;
+ }
+ 
++/**
++ * gpr_set_callback() - install or remove the service callback
++ * @gdev: the GPR device
++ * @cb: the callback, or NULL to remove it
++ *
++ * The callback is published with release semantics, so everything the
++ * driver set up before this call is visible to it.  Clearing a callback
++ * drains the receive workqueue, so no callback is in flight when the
++ * function returns.  Callers must serialize with other users of the same
++ * device, as the driver core does for probe and remove, and must not call
++ * this from the callback itself.
++ */
++void gpr_set_callback(gpr_device_t *gdev, gpr_port_cb cb)
++{
++	struct packet_router *pr = dev_get_drvdata(gdev->dev.parent);
++	gpr_port_cb old;
++
++	/* Pairs with the acquire load in gpr_do_rx_callback(). */
++	old = xchg_release(&gdev->svc.callback, cb);
++
++	if (!cb && old)
++		flush_workqueue(pr->rxwq);
++}
++EXPORT_SYMBOL_GPL(gpr_set_callback);
++
+ static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf)
  {
  	uint16_t hdr_size, ver;
  	struct pkt_router_svc *svc = NULL;
@@ -9,43 +38,60 @@ diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
  	struct gpr_resp_pkt resp;
  	struct gpr_hdr *hdr;
  	unsigned long flags;
-@@ -306,8 +307,9 @@
+@@ -306,8 +332,10 @@
  		return -EINVAL;
  	}
  
 -	if (svc->callback)
 -		svc->callback(&resp, svc->priv, 0);
-+	callback = READ_ONCE(svc->callback);
++	/* Pairs with the release store in gpr_set_callback(). */
++	callback = smp_load_acquire(&svc->callback);
 +	if (callback)
 +		callback(&resp, svc->priv, 0);
  
  	return 0;
  }
-@@ -365,11 +367,25 @@
- {
- 	struct apr_device *adev = to_apr_device(dev);
- 	struct apr_driver *adrv = to_apr_driver(dev->driver);
-+	struct packet_router *apr = dev_get_drvdata(dev->parent);
+@@ -368,8 +396,18 @@
  	int ret;
  
-+	/*
-+	 * Install the callback before probing: a driver may send a command
-+	 * and wait for its response from its probe, and that response is
-+	 * dropped while the service has no callback.
-+	 */
-+	WRITE_ONCE(adev->svc.callback, adrv->gpr_callback);
-+
  	ret = adrv->probe(adev);
 -	if (!ret)
 -		adev->svc.callback = adrv->gpr_callback;
 +	if (ret) {
-+		WRITE_ONCE(adev->svc.callback, NULL);
 +		/*
-+		 * A callback may already be running on the receive
-+		 * workqueue, drain it before devres frees the driver data.
++		 * The driver may have installed its callback before it failed.
++		 * Remove it and drain the receive workqueue before devres
++		 * frees the driver data.  The driver core clears the driver
++		 * data after devres_release_all().
 +		 */
-+		flush_workqueue(apr->rxwq);
++		gpr_set_callback(adev, NULL);
++	} else if (!READ_ONCE(adev->svc.callback)) {
++		/* Drivers that need replies while probing install it earlier. */
++		gpr_set_callback(adev, adrv->gpr_callback);
 +	}
  
  	return ret;
  }
+@@ -382,6 +420,10 @@
+ 
+ 	if (adrv->remove)
+ 		adrv->remove(adev);
++
++	/* No callback may run after the driver data is gone. */
++	gpr_set_callback(adev, NULL);
++
+ 	spin_lock(&apr->svcs_lock);
+ 	idr_remove(&apr->svcs_idr, adev->svc.id);
+ 	spin_unlock(&apr->svcs_lock);
+diff --git a/include/linux/soc/qcom/apr.h b/include/linux/soc/qcom/apr.h
+--- a/include/linux/soc/qcom/apr.h
++++ b/include/linux/soc/qcom/apr.h
+@@ -148,6 +148,8 @@
+ 
+ typedef struct apr_device gpr_device_t;
+ 
++void gpr_set_callback(gpr_device_t *gdev, gpr_port_cb cb);
++
+ #define to_apr_device(d) container_of(d, struct apr_device, dev)
+ #define svc_to_apr_device(d) container_of(d, struct apr_device, svc)
+ 
