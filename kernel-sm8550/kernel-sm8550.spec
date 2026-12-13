@@ -10,7 +10,7 @@
 %global V4L2LOOPBACK_VER 0.15.4
 
 Version:         %{KERNEL_RPMVER}
-Release:         27.%{DEVICE_NAME}%{?dist}
+Release:         29.%{DEVICE_NAME}%{?dist}
 ExclusiveArch:  aarch64
 Name:            kernel-%{PLATFORM_NAME}
 Summary:         Mainline Linux kernel for %{PLATFORM_NAME} devices (U-Boot boot)
@@ -34,6 +34,7 @@ Patch9:          0011-arm64-dts-qcom-sm8550-fix-swr2-ports.patch
 Patch10:         0012-arm64-dts-qcom-sm8550-xiaomi-sheng-dmic-rate.patch
 Patch11:         0013-asoc-wcd938x-handle-impedance-failure.patch
 Patch13:         0017-asoc-wcd938x-test-inject.patch
+Patch14:         0018-asoc-wcd938x-test-trigger.patch
 Patch12:         0014-asoc-qcom-q6apm-silent-spf-state-timeout.patch
 
 # Drop this suffix with the probe fixes (Patch4 through Patch6) on rebase.
@@ -69,7 +70,7 @@ with the same layout as Fedora's kernel-devel.
 
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
-%patch -P0 -P1 -P2 -P3 -P4 -P5 -P6 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -p1 -F0
+%patch -P0 -P1 -P2 -P3 -P4 -P5 -P6 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -p1 -F0
 
 # Unpack the out-of-tree v4l2loopback source next to the kernel tree.  Fedora
 # keeps out-of-tree modules inside the kernel package (see
