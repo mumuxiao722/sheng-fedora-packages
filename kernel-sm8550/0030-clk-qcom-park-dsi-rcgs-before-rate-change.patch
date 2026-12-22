@@ -1,0 +1,222 @@
+diff --git a/drivers/clk/qcom/clk-rcg2.c b/drivers/clk/qcom/clk-rcg2.c
+--- a/drivers/clk/qcom/clk-rcg2.c
++++ b/drivers/clk/qcom/clk-rcg2.c
+@@ -1605,6 +1605,114 @@
+ };
+ EXPORT_SYMBOL_GPL(clk_rcg2_shared_no_init_park_ops);
+ 
++/*
++ * DSI PLLs must be programmed before they are prepared. Cache the RCG
++ * configuration while parked on XO, then apply it in .enable(), after CCF
++ * has started the parent PLL. CLK_SET_RATE_GATE protects the entire parent
++ * path while a link is prepared, including a PLL shared by two DSI hosts.
++ */
++static int clk_rcg2_dsi_configure(struct clk_rcg2 *rcg,
++				  const struct freq_tbl *f)
++{
++	if (!clk_hw_is_enabled(&rcg->clkr.hw))
++		return __clk_rcg2_configure(rcg, f, &rcg->parked_cfg);
++
++	return clk_rcg2_shared_force_enable_clear(&rcg->clkr.hw, f);
++}
++
++static int
++clk_byte2_shared_set_rate_and_parent(struct clk_hw *hw, unsigned long rate,
++				     unsigned long parent_rate, u8 index)
++{
++	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
++	struct freq_tbl f = { .src = rcg->parent_map[index].src };
++	unsigned long div;
++	u32 mask = BIT(rcg->hid_width) - 1;
++
++	if (!rate)
++		return -EINVAL;
++
++	div = DIV_ROUND_UP(2 * parent_rate, rate) - 1;
++	f.pre_div = min_t(u32, div, mask);
++
++	return clk_rcg2_dsi_configure(rcg, &f);
++}
++
++static int clk_byte2_shared_set_rate(struct clk_hw *hw, unsigned long rate,
++				     unsigned long parent_rate)
++{
++	return clk_byte2_shared_set_rate_and_parent(hw, rate, parent_rate,
++						  clk_rcg2_shared_get_parent(hw));
++}
++
++static int
++clk_pixel_shared_set_rate_and_parent(struct clk_hw *hw, unsigned long rate,
++				     unsigned long parent_rate, u8 index)
++{
++	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
++	struct freq_tbl f = { .src = rcg->parent_map[index].src };
++	const struct frac_entry *frac = frac_table_pixel;
++	unsigned long request;
++	u32 cfg;
++	int ret;
++
++	if (clk_hw_is_enabled(hw)) {
++		ret = regmap_read(rcg->clkr.regmap, RCG_CFG_OFFSET(rcg), &cfg);
++		if (ret)
++			return ret;
++	} else {
++		cfg = rcg->parked_cfg;
++	}
++
++	f.pre_div = (cfg >> CFG_SRC_DIV_SHIFT) & (BIT(rcg->hid_width) - 1);
++
++	for (; frac->num; frac++) {
++		request = mult_frac(rate, frac->den, frac->num);
++		if (abs_diff(parent_rate, request) > 100000)
++			continue;
++
++		f.m = frac->num;
++		f.n = frac->den;
++
++		return clk_rcg2_dsi_configure(rcg, &f);
++	}
++
++	return -EINVAL;
++}
++
++static int clk_pixel_shared_set_rate(struct clk_hw *hw, unsigned long rate,
++				     unsigned long parent_rate)
++{
++	return clk_pixel_shared_set_rate_and_parent(hw, rate, parent_rate,
++						  clk_rcg2_shared_get_parent(hw));
++}
++
++const struct clk_ops clk_byte2_shared_ops = {
++	.init = clk_rcg2_shared_init,
++	.enable = clk_rcg2_shared_enable,
++	.disable = clk_rcg2_shared_disable,
++	.get_parent = clk_rcg2_shared_get_parent,
++	.set_parent = clk_rcg2_shared_set_parent,
++	.recalc_rate = clk_rcg2_shared_recalc_rate,
++	.determine_rate = clk_byte2_determine_rate,
++	.set_rate = clk_byte2_shared_set_rate,
++	.set_rate_and_parent = clk_byte2_shared_set_rate_and_parent,
++};
++EXPORT_SYMBOL_GPL(clk_byte2_shared_ops);
++
++const struct clk_ops clk_pixel_shared_ops = {
++	.init = clk_rcg2_shared_init,
++	.enable = clk_rcg2_shared_enable,
++	.disable = clk_rcg2_shared_disable,
++	.get_parent = clk_rcg2_shared_get_parent,
++	.set_parent = clk_rcg2_shared_set_parent,
++	.recalc_rate = clk_rcg2_shared_recalc_rate,
++	.determine_rate = clk_pixel_determine_rate,
++	.set_rate = clk_pixel_shared_set_rate,
++	.set_rate_and_parent = clk_pixel_shared_set_rate_and_parent,
++};
++EXPORT_SYMBOL_GPL(clk_pixel_shared_ops);
++
+ /* Common APIs to be used for DFS based RCGR */
+ static void clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
+ 				       struct freq_tbl *f)
+diff --git a/drivers/clk/qcom/clk-rcg.h b/drivers/clk/qcom/clk-rcg.h
+--- a/drivers/clk/qcom/clk-rcg.h
++++ b/drivers/clk/qcom/clk-rcg.h
+@@ -196,7 +196,9 @@
+ extern const struct clk_ops clk_edp_pixel_ops;
+ extern const struct clk_ops clk_byte_ops;
+ extern const struct clk_ops clk_byte2_ops;
++extern const struct clk_ops clk_byte2_shared_ops;
+ extern const struct clk_ops clk_pixel_ops;
++extern const struct clk_ops clk_pixel_shared_ops;
+ extern const struct clk_ops clk_gfx3d_ops;
+ extern const struct clk_ops clk_rcg2_shared_ops;
+ extern const struct clk_ops clk_rcg2_shared_floor_ops;
+diff --git a/drivers/clk/qcom/dispcc-sm8550.c b/drivers/clk/qcom/dispcc-sm8550.c
+--- a/drivers/clk/qcom/dispcc-sm8550.c
++++ b/drivers/clk/qcom/dispcc-sm8550.c
+@@ -308,8 +308,8 @@
+ 		.name = "disp_cc_mdss_byte0_clk_src",
+ 		.parent_data = disp_cc_parent_data_2,
+ 		.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_byte2_ops,
++		.flags = CLK_SET_RATE_PARENT | CLK_SET_RATE_GATE,
++		.ops = &clk_byte2_shared_ops,
+ 	},
+ };
+ 
+@@ -323,8 +323,8 @@
+ 		.name = "disp_cc_mdss_byte1_clk_src",
+ 		.parent_data = disp_cc_parent_data_2,
+ 		.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_byte2_ops,
++		.flags = CLK_SET_RATE_PARENT | CLK_SET_RATE_GATE,
++		.ops = &clk_byte2_shared_ops,
+ 	},
+ };
+ 
+@@ -639,8 +639,8 @@
+ 		.name = "disp_cc_mdss_pclk0_clk_src",
+ 		.parent_data = disp_cc_parent_data_2,
+ 		.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_pixel_ops,
++		.flags = CLK_SET_RATE_PARENT | CLK_SET_RATE_GATE,
++		.ops = &clk_pixel_shared_ops,
+ 	},
+ };
+ 
+@@ -654,8 +654,8 @@
+ 		.name = "disp_cc_mdss_pclk1_clk_src",
+ 		.parent_data = disp_cc_parent_data_2,
+ 		.num_parents = ARRAY_SIZE(disp_cc_parent_data_2),
+-		.flags = CLK_SET_RATE_PARENT,
+-		.ops = &clk_pixel_ops,
++		.flags = CLK_SET_RATE_PARENT | CLK_SET_RATE_GATE,
++		.ops = &clk_pixel_shared_ops,
+ 	},
+ };
+ 
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -477,34 +477,20 @@
+ 	if (!msm_host->byte_src_clk)
+ 		return dsi_link_clk_set_rate_6g(msm_host);
+ 
+-	ret = clk_prepare_enable(msm_host->dsi_pll_byte_clk);
+-	if (ret)
+-		return ret;
+-
+-	ret = clk_prepare_enable(msm_host->dsi_pll_pixel_clk);
+-	if (ret)
+-		goto disable_byte;
+-
++	/* The DISPCC RCGs cache their configuration until link enable. */
+ 	ret = clk_set_parent(msm_host->byte_src_clk, msm_host->dsi_pll_byte_clk);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to parent byte_src -> dsi_pll_byte: %d\n", ret);
+-		goto disable_pixel;
++		return ret;
+ 	}
+ 
+ 	ret = clk_set_parent(msm_host->pixel_src_clk, msm_host->dsi_pll_pixel_clk);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to parent pixel_src -> dsi_pll_pixel: %d\n", ret);
+-		goto disable_pixel;
+-	}
+-
+-	ret = dsi_link_clk_set_rate_6g(msm_host);
+-
+-disable_pixel:
+-	clk_disable_unprepare(msm_host->dsi_pll_pixel_clk);
+-disable_byte:
+-	clk_disable_unprepare(msm_host->dsi_pll_byte_clk);
+-
+-	return ret;
++		return ret;
++	}
++
++	return dsi_link_clk_set_rate_6g(msm_host);
+ }
+ 
+ int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host)
