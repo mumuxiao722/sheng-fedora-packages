@@ -8,10 +8,10 @@
 %global DEVICE_NAME sheng
 %global PLATFORM_NAME sm8550
 %global V4L2LOOPBACK_VER 0.15.4
-%global KERNEL_SUFFIX -probe-fixes4
+%global KERNEL_SUFFIX -review-usbip1
 
 Version:         %{KERNEL_RPMVER}
-Release:         15.%{DEVICE_NAME}%{?dist}
+Release:         16.%{DEVICE_NAME}%{?dist}
 ExclusiveArch:   aarch64
 Name:            kernel-%{PLATFORM_NAME}
 Summary:         Mainline Linux kernel for %{PLATFORM_NAME} devices (U-Boot boot)
@@ -40,10 +40,11 @@ Patch15:         0021-asoc-wcd938x-test-trigger.patch
 Patch16:         0015-clk-core-skip-unused-parent-powerup.patch
 Patch18:         0017-clk-core-orphan-reparent.patch
 Patch19:         0014b-asoc-qcom-q6apm-install-callback-when-ready.patch
-Patch20:         0026-asoc-qcom-q6apm-keep-spf-wait.patch
 Patch21:         0024-drm-msm-dsi-phy-clean-up-on-vco-prepare-failure.patch
 Patch22:         0027-dt-bindings-display-msm-dsi-controller-allow-runtime-reparenting.patch
 Patch23:         0028-clk-qcom-clk-rcg2-quiet-init-timeout.patch
+
+Patch24:         0029-review-audio-lifetime-and-dsi-errors.patch
 
 BuildRequires:   bc bison dwarves diffutils elfutils-devel findutils git-core hmaccalc hostname make openssl-devel perl-interpreter rsync tar which flex bzip2 xz zstd python3 python3-devel python3-pyyaml rust rust-src bindgen rustfmt clippy opencsd-devel net-tools
 BuildRequires:   clang lld llvm ccache patch
@@ -73,7 +74,7 @@ with the same layout as Fedora's kernel-devel.
 
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
-%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P20 -P21 -P22 -P23 -p1 -F0
+%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P21 -P22 -P23 -P24 -p1 -F0
 
 # Unpack the out-of-tree v4l2loopback source next to the kernel tree.  Fedora
 # keeps out-of-tree modules inside the kernel package (see
@@ -103,6 +104,11 @@ export CCACHE_NOHASHDIR="true"
 mkdir -p "$CCACHE_DIR"
 
 make ARCH=arm64 CC="ccache clang" LLVM=1 LOCALVERSION="${LOCALVERSION_FULL}" olddefconfig
+# Fail if dependency resolution drops the requested USB/IP configuration.
+for setting in CONFIG_USBIP_CORE=m CONFIG_USBIP_VHCI_HCD=m CONFIG_USBIP_VHCI_HC_PORTS=8 CONFIG_USBIP_VHCI_NR_HCS=1; do
+    grep -Fxq "$setting" .config || exit 1
+done
+
 make ARCH=arm64 CC="ccache clang" LLVM=1 LOCALVERSION="${LOCALVERSION_FULL}" \
     -j%{?_smp_build_ncpus} Image modules dtbs
 
@@ -228,6 +234,12 @@ fi
 echo "SUCCESS: U-Boot boot files synced for ${KERNEL_RELEASE}"
 
 %changelog
+* Tue Dec 22 2026 Yong Zhang <zy349931@163.com> - 7.3.4-16.sheng
+- Test the reviewed APR/q6apm lifetime and DSI error-path changes on 7.3.4.
+- Keep SPF timeout diagnostics and propagate failed state queries.
+- Preserve the v2.9/v2.10 rate path and reject partial optional clock groups.
+- Enable modular USB/IP VHCI with eight ports and one controller.
+
 * Mon Dec 14 2026 Yong Zhang <zy349931@163.com> - 7.3.4-62.sheng
 - Refresh the upstream patch set: runtime DSI link-clock reparenting,
   q6apm/APR callback handling, clk fixes, swr2 port fixes and the final

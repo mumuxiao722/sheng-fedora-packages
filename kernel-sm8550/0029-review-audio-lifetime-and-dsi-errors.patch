@@ -1,0 +1,431 @@
+diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
+--- a/drivers/soc/qcom/apr.c
++++ b/drivers/soc/qcom/apr.c
+@@ -421,12 +421,12 @@
+ 	if (adrv->remove)
+ 		adrv->remove(adev);
+ 
+-	/* No callback may run after the driver data is gone. */
+-	gpr_set_callback(adev, NULL);
+-
+ 	spin_lock(&apr->svcs_lock);
+ 	idr_remove(&apr->svcs_idr, adev->svc.id);
+ 	spin_unlock(&apr->svcs_lock);
++
++	/* Stop new service lookups before draining in-flight callbacks. */
++	gpr_set_callback(adev, NULL);
+ }
+ 
+ static int apr_uevent(const struct device *dev, struct kobj_uevent_env *env)
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -6,6 +6,7 @@
+ #include <linux/jiffies.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/sched.h>
+@@ -27,6 +28,7 @@
+ 
+ #define APM_GRAPH_MGMT_PSIZE(p, n) ALIGN(struct_size(p, sub_graph_id_list, n), 8)
+ 
++static DEFINE_MUTEX(g_apm_lock);
+ static struct q6apm *g_apm;
+ 
+ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op);
+@@ -146,23 +148,23 @@
+ {
+ 	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(0,
+ 								APM_CMD_GET_SPF_STATE, 0);
++	int ret;
++
+ 	if (IS_ERR(pkt))
+ 		return PTR_ERR(pkt);
+ 
+-	q6apm_send_cmd_sync(apm, pkt, APM_CMD_RSP_GET_SPF_STATE);
++	ret = q6apm_send_cmd_sync(apm, pkt, APM_CMD_RSP_GET_SPF_STATE);
++	if (ret)
++		return ret;
+ 
+ 	return apm->state;
+ }
+ 
+ bool q6apm_is_adsp_ready(void)
+ {
+-	/* Pairs with the release store in apm_probe(). */
+-	struct q6apm *apm = smp_load_acquire(&g_apm);
+-
+-	if (apm)
+-		return q6apm_get_apm_state(apm);
+-
+-	return false;
++	guard(mutex)(&g_apm_lock);
++
++	return g_apm && q6apm_get_apm_state(g_apm) > 0;
+ }
+ EXPORT_SYMBOL_GPL(q6apm_is_adsp_ready);
+ 
+@@ -889,8 +891,6 @@
+ 	if (!apm)
+ 		return -ENOMEM;
+ 
+-	dev_set_drvdata(dev, apm);
+-
+ 	mutex_init(&apm->lock);
+ 	apm->dev = dev;
+ 	apm->gdev = gdev;
+@@ -904,17 +904,9 @@
+ 
+ 	idr_init(&apm->modules_idr);
+ 
+-	/*
+-	 * Install the callback once the driver data is in place: the state
+-	 * query below is answered asynchronously and the reply is handled by
+-	 * apm_callback().  Publish the driver with release semantics, so a
+-	 * concurrent q6apm_is_adsp_ready() cannot observe it before the
+-	 * callback is installed.
+-	 */
++	/* Publish initialized data before enabling replies to the state query. */
++	smp_store_release(&dev->driver_data, apm);
+ 	gpr_set_callback(gdev, apm_callback);
+-	/* Publish the driver only once its callback is installed. */
+-	smp_store_release(&g_apm, apm);
+-
+ 	q6apm_get_apm_state(apm);
+ 
+ 	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
+@@ -924,16 +916,24 @@
+ 	}
+ 
+ 	ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
+-	if (ret)
++	if (ret) {
+ 		snd_soc_unregister_component(dev);
+-
+-	return ret;
++		return ret;
++	}
++
++	guard(mutex)(&g_apm_lock);
++	g_apm = apm;
++
++	return 0;
+ }
+ 
+ static void apm_remove(gpr_device_t *gdev)
+ {
+-	/* Pairs with the acquire load in q6apm_is_adsp_ready(). */
+-	smp_store_release(&g_apm, NULL);
++	scoped_guard(mutex, &g_apm_lock) {
++		if (g_apm == dev_get_drvdata(&gdev->dev))
++			g_apm = NULL;
++	}
++
+ 	of_platform_depopulate(&gdev->dev);
+ 	snd_soc_unregister_component(&gdev->dev);
+ }
+@@ -951,7 +951,8 @@
+ {
+ 	gpr_device_t *gdev = priv;
+ 	struct audioreach_graph_info *info;
+-	struct q6apm *apm = dev_get_drvdata(&gdev->dev);
++	/* Pairs with the release store in apm_probe(). */
++	struct q6apm *apm = smp_load_acquire(&gdev->dev.driver_data);
+ 	struct apm_cmd_rsp_shared_mem_map_regions *rsp;
+ 	struct device *dev = &gdev->dev;
+ 	struct gpr_ibasic_rsp_result_t *result;
+diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
+--- a/sound/soc/qcom/qdsp6/q6prm.c
++++ b/sound/soc/qcom/qdsp6/q6prm.c
+@@ -188,7 +188,8 @@
+ static int prm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ {
+ 	gpr_device_t *gdev = priv;
+-	struct q6prm *prm = dev_get_drvdata(&gdev->dev);
++	/* Pairs with the release store in prm_probe(). */
++	struct q6prm *prm = smp_load_acquire(&gdev->dev.driver_data);
+ 	const struct gpr_ibasic_rsp_result_t *result;
+ 	const struct gpr_hdr *hdr = &data->hdr;
+ 
+@@ -220,7 +220,8 @@
+ 	cc->gdev = gdev;
+ 	mutex_init(&cc->lock);
+ 	init_waitqueue_head(&cc->wait);
+-	dev_set_drvdata(dev, cc);
++	/* Pairs with the acquire load in prm_callback(). */
++	smp_store_release(&dev->driver_data, cc);
+ 
+ 	if (!q6apm_is_adsp_ready())
+ 		return -EPROBE_DEFER;
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -305,6 +305,12 @@
+ 		return dev_err_probe(dev, PTR_ERR(msm_host->dsi_pll_pixel_clk),
+ 				     "failed to get dsi_pll_pixel clock\n");
+ 
++	if ((msm_host->byte_src_clk || msm_host->pixel_src_clk ||
++	     msm_host->dsi_pll_byte_clk || msm_host->dsi_pll_pixel_clk) &&
++	    !(msm_host->byte_src_clk && msm_host->pixel_src_clk &&
++	      msm_host->dsi_pll_byte_clk && msm_host->dsi_pll_pixel_clk))
++		return dev_err_probe(dev, -EINVAL, "incomplete DSI clock group\n");
++
+ 	return ret;
+ }
+ 
+@@ -397,60 +403,16 @@
+ 
+ int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host)
+ {
+-	struct device *dev = &msm_host->pdev->dev;
+ 	unsigned long byte_intf_clk_rate;
+ 	long rounded_byte_clk_rate;
+-	bool pll_enabled = false;
+ 	int ret;
+-
+-	/*
+-	 * The DISPCC byte and pixel RCGs can only be reparented to the DSI
+-	 * PHY PLLs and reprogrammed while the PLLs are running.  The link
+-	 * clocks are not enabled yet at this point, so prepare the PLLs here
+-	 * and keep them enabled until the rates have been applied.
+-	 */
+-	if (msm_host->byte_src_clk && msm_host->pixel_src_clk &&
+-	    msm_host->dsi_pll_byte_clk && msm_host->dsi_pll_pixel_clk) {
+-		ret = clk_prepare_enable(msm_host->dsi_pll_byte_clk);
+-		if (ret) {
+-			dev_err(dev, "Failed to prepare dsi_pll_byte: %d\n", ret);
+-			return ret;
+-		}
+-
+-		ret = clk_prepare_enable(msm_host->dsi_pll_pixel_clk);
+-		if (ret) {
+-			dev_err(dev, "Failed to prepare dsi_pll_pixel: %d\n",
+-				ret);
+-			clk_disable_unprepare(msm_host->dsi_pll_byte_clk);
+-			return ret;
+-		}
+-
+-		pll_enabled = true;
+-
+-		ret = clk_set_parent(msm_host->byte_src_clk,
+-				     msm_host->dsi_pll_byte_clk);
+-		if (ret) {
+-			dev_err(dev, "Failed to parent byte_src -> dsi_pll_byte: %d\n",
+-				ret);
+-			goto out;
+-		}
+-
+-		ret = clk_set_parent(msm_host->pixel_src_clk,
+-				     msm_host->dsi_pll_pixel_clk);
+-		if (ret) {
+-			dev_err(dev, "Failed to parent pixel_src -> dsi_pll_pixel: %d\n",
+-				ret);
+-			goto out;
+-		}
+-	}
+ 
+ 	rounded_byte_clk_rate = clk_round_rate(msm_host->byte_clk,
+ 					       msm_host->byte_clk_rate);
+ 	if (rounded_byte_clk_rate < 0) {
+ 		pr_err("%s: failed to round byte clock rate, %ld\n",
+ 		       __func__, rounded_byte_clk_rate);
+-		ret = rounded_byte_clk_rate;
+-		goto out;
++		return rounded_byte_clk_rate;
+ 	}
+ 
+ 	msm_host->byte_clk_rate = rounded_byte_clk_rate;
+@@ -458,16 +420,17 @@
+ 	DBG("Set clk rates: pclk=%lu, byteclk=%lu",
+ 	    msm_host->pixel_clk_rate, msm_host->byte_clk_rate);
+ 
+-	ret = dev_pm_opp_set_rate(dev, msm_host->byte_clk_rate);
++	ret = dev_pm_opp_set_rate(&msm_host->pdev->dev,
++				  msm_host->byte_clk_rate);
+ 	if (ret) {
+ 		pr_err("%s: dev_pm_opp_set_rate failed %d\n", __func__, ret);
+-		goto out;
++		return ret;
+ 	}
+ 
+ 	ret = clk_set_rate(msm_host->pixel_clk, msm_host->pixel_clk_rate);
+ 	if (ret) {
+ 		pr_err("%s: Failed to set rate pixel clk, %d\n", __func__, ret);
+-		goto out;
++		return ret;
+ 	}
+ 
+ 	if (msm_host->byte_intf_clk) {
+@@ -479,20 +442,71 @@
+ 		if (ret) {
+ 			pr_err("%s: Failed to set rate byte intf clk, %d\n",
+ 			       __func__, ret);
+-			goto out;
++			return ret;
+ 		}
+ 	}
+ 
+-	ret = 0;
+-
+-out:
+-	if (pll_enabled) {
+-		clk_disable_unprepare(msm_host->dsi_pll_pixel_clk);
+-		clk_disable_unprepare(msm_host->dsi_pll_byte_clk);
+-	}
++	return 0;
++}
++
++int dsi_link_clk_set_rate_6g_v2_9(struct msm_dsi_host *msm_host)
++{
++	struct device *dev = &msm_host->pdev->dev;
++	int ret;
++
++	/*
++	 * DSI PHY PLLs have to be enabled to allow reparenting to them, so
++	 * cannot use assigned-clock-parents.
++	 */
++	ret = clk_set_parent(msm_host->byte_src_clk, msm_host->dsi_pll_byte_clk);
++	if (ret)
++		dev_err(dev, "Failed to parent byte_src -> dsi_pll_byte: %d\n", ret);
++
++	ret = clk_set_parent(msm_host->pixel_src_clk, msm_host->dsi_pll_pixel_clk);
++	if (ret)
++		dev_err(dev, "Failed to parent pixel_src -> dsi_pll_pixel: %d\n", ret);
++
++	return dsi_link_clk_set_rate_6g(msm_host);
++}
++
++int dsi_link_clk_set_rate_6g_v2(struct msm_dsi_host *msm_host)
++{
++	struct device *dev = &msm_host->pdev->dev;
++	int ret;
++
++	if (!msm_host->byte_src_clk)
++		return dsi_link_clk_set_rate_6g(msm_host);
++
++	ret = clk_prepare_enable(msm_host->dsi_pll_byte_clk);
++	if (ret)
++		return ret;
++
++	ret = clk_prepare_enable(msm_host->dsi_pll_pixel_clk);
++	if (ret)
++		goto disable_byte;
++
++	ret = clk_set_parent(msm_host->byte_src_clk, msm_host->dsi_pll_byte_clk);
++	if (ret) {
++		dev_err(dev, "Failed to parent byte_src -> dsi_pll_byte: %d\n", ret);
++		goto disable_pixel;
++	}
++
++	ret = clk_set_parent(msm_host->pixel_src_clk, msm_host->dsi_pll_pixel_clk);
++	if (ret) {
++		dev_err(dev, "Failed to parent pixel_src -> dsi_pll_pixel: %d\n", ret);
++		goto disable_pixel;
++	}
++
++	ret = dsi_link_clk_set_rate_6g(msm_host);
++
++disable_pixel:
++	clk_disable_unprepare(msm_host->dsi_pll_pixel_clk);
++disable_byte:
++	clk_disable_unprepare(msm_host->dsi_pll_byte_clk);
+ 
+ 	return ret;
+ }
++
+ int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host)
+ {
+ 	int ret;
+@@ -2228,11 +2242,30 @@
+ 	}
+ }
+ 
++static int dsi_link_clk_start(struct msm_dsi_host *msm_host)
++{
++	const struct msm_dsi_host_cfg_ops *ops = msm_host->cfg_hnd->ops;
++	struct device *dev = &msm_host->pdev->dev;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0)
++		return ret;
++
++	ret = ops->link_clk_set_rate(msm_host);
++	if (!ret)
++		ret = ops->link_clk_enable(msm_host);
++	if (ret)
++		pm_runtime_put(dev);
++
++	return ret;
++}
++
+ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
+ 				const struct mipi_dsi_msg *msg)
+ {
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+-	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
++	int ret;
+ 
+ 	/* TODO: make sure dsi_cmd_mdp is idle.
+ 	 * Since DSI6G v1.2.0, we can set DSI_TRIG_CTRL.BLOCK_DMA_WITHIN_FRAME
+@@ -2244,9 +2277,9 @@
+ 	 * mdss interrupt is generated in mdp core clock domain
+ 	 * mdp clock need to be enabled to receive dsi interrupt
+ 	 */
+-	pm_runtime_get_sync(&msm_host->pdev->dev);
+-	cfg_hnd->ops->link_clk_set_rate(msm_host);
+-	cfg_hnd->ops->link_clk_enable(msm_host);
++	ret = dsi_link_clk_start(msm_host);
++	if (ret)
++		return ret;
+ 
+ 	/* TODO: vote for bus bandwidth */
+ 
+@@ -2577,10 +2610,7 @@
+ 		goto unlock_ret;
+ 	}
+ 
+-	pm_runtime_get_sync(&msm_host->pdev->dev);
+-	ret = cfg_hnd->ops->link_clk_set_rate(msm_host);
+-	if (!ret)
+-		ret = cfg_hnd->ops->link_clk_enable(msm_host);
++	ret = dsi_link_clk_start(msm_host);
+ 	if (ret) {
+ 		pr_err("%s: failed to enable link clocks. ret=%d\n",
+ 		       __func__, ret);
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_cfg.c b/drivers/gpu/drm/msm/dsi/dsi_cfg.c
+--- a/drivers/gpu/drm/msm/dsi/dsi_cfg.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_cfg.c
+@@ -273,7 +273,7 @@
+ };
+ 
+ static const struct msm_dsi_host_cfg_ops msm_dsi_6g_v2_host_ops = {
+-	.link_clk_set_rate = dsi_link_clk_set_rate_6g,
++	.link_clk_set_rate = dsi_link_clk_set_rate_6g_v2,
+ 	.link_clk_enable = dsi_link_clk_enable_6g,
+ 	.link_clk_disable = dsi_link_clk_disable_6g,
+ 	.clk_init_ver = dsi_clk_init_6g_v2,
+@@ -285,7 +285,7 @@
+ };
+ 
+ static const struct msm_dsi_host_cfg_ops msm_dsi_6g_v2_9_host_ops = {
+-	.link_clk_set_rate = dsi_link_clk_set_rate_6g,
++	.link_clk_set_rate = dsi_link_clk_set_rate_6g_v2_9,
+ 	.link_clk_enable = dsi_link_clk_enable_6g,
+ 	.link_clk_disable = dsi_link_clk_disable_6g,
+ 	.clk_init_ver = dsi_clk_init_6g_v2_9,
+diff --git a/drivers/gpu/drm/msm/dsi/dsi.h b/drivers/gpu/drm/msm/dsi/dsi.h
+--- a/drivers/gpu/drm/msm/dsi/dsi.h
++++ b/drivers/gpu/drm/msm/dsi/dsi.h
+@@ -102,6 +102,8 @@
+ int msm_dsi_runtime_suspend(struct device *dev);
+ int msm_dsi_runtime_resume(struct device *dev);
+ int dsi_link_clk_set_rate_6g(struct msm_dsi_host *msm_host);
++int dsi_link_clk_set_rate_6g_v2(struct msm_dsi_host *msm_host);
++int dsi_link_clk_set_rate_6g_v2_9(struct msm_dsi_host *msm_host);
+ int dsi_link_clk_set_rate_v2(struct msm_dsi_host *msm_host);
+ int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host);
+ int dsi_link_clk_enable_v2(struct msm_dsi_host *msm_host);
