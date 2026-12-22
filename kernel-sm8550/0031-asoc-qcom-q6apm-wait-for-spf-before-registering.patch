@@ -1,0 +1,137 @@
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -881,11 +881,57 @@
+ 	.remove_order   = SND_SOC_COMP_ORDER_LAST,
+ };
+ 
++static void q6apm_unpublish(struct q6apm *apm)
++{
++	guard(mutex)(&g_apm_lock);
++
++	if (g_apm == apm)
++		g_apm = NULL;
++}
++
++static void apm_probe_work(struct work_struct *work)
++{
++	struct q6apm *apm = container_of(to_delayed_work(work), struct q6apm, probe_work);
++	struct device *dev = apm->dev;
++	int ret;
++
++	/* Do not expose DAIs until SPF can service their initial commands. */
++	ret = q6apm_get_apm_state(apm);
++	if (ret <= 0) {
++		schedule_delayed_work(&apm->probe_work, HZ);
++		return;
++	}
++
++	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
++	if (ret < 0) {
++		dev_err(dev, "failed to register q6apm: %d\n", ret);
++		return;
++	}
++
++	/*
++	 * Publish before creating children: a successful child probe can
++	 * retry deferred q6prm consumers, which must see the ready APM.
++	 * The callback is already installed and all state is initialized.
++	 */
++	scoped_guard(mutex, &g_apm_lock)
++		g_apm = apm;
++
++	ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
++	if (ret) {
++		q6apm_unpublish(apm);
++		of_platform_depopulate(dev);
++		snd_soc_unregister_component(dev);
++		dev_err(dev, "failed to create q6apm children: %d\n", ret);
++		return;
++	}
++
++	apm->audio_registered = true;
++}
++
+ static int apm_probe(gpr_device_t *gdev)
+ {
+ 	struct device *dev = &gdev->dev;
+ 	struct q6apm *apm;
+-	int ret;
+ 
+ 	apm = devm_kzalloc(dev, sizeof(*apm), GFP_KERNEL);
+ 	if (!apm)
+@@ -895,6 +941,7 @@
+ 	apm->dev = dev;
+ 	apm->gdev = gdev;
+ 	init_waitqueue_head(&apm->wait);
++	INIT_DELAYED_WORK(&apm->probe_work, apm_probe_work);
+ 
+ 	INIT_LIST_HEAD(&apm->widget_list);
+ 	idr_init(&apm->graph_idr);
+@@ -907,35 +954,23 @@
+ 	/* Publish initialized data before enabling replies to the state query. */
+ 	smp_store_release(&dev->driver_data, apm);
+ 	gpr_set_callback(gdev, apm_callback);
+-	q6apm_get_apm_state(apm);
+-
+-	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
+-	if (ret < 0) {
+-		dev_err(dev, "failed to register q6apm: %d\n", ret);
+-		return ret;
+-	}
+-
+-	ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
+-	if (ret) {
+-		snd_soc_unregister_component(dev);
+-		return ret;
+-	}
+-
+-	guard(mutex)(&g_apm_lock);
+-	g_apm = apm;
++	schedule_delayed_work(&apm->probe_work, 0);
+ 
+ 	return 0;
+ }
+ 
+ static void apm_remove(gpr_device_t *gdev)
+ {
+-	scoped_guard(mutex, &g_apm_lock) {
+-		if (g_apm == dev_get_drvdata(&gdev->dev))
+-			g_apm = NULL;
+-	}
+-
+-	of_platform_depopulate(&gdev->dev);
+-	snd_soc_unregister_component(&gdev->dev);
++	struct q6apm *apm = dev_get_drvdata(&gdev->dev);
++
++	/* Prevent a running readiness query from requeueing or publishing. */
++	disable_delayed_work_sync(&apm->probe_work);
++	q6apm_unpublish(apm);
++
++	if (apm->audio_registered) {
++		of_platform_depopulate(&gdev->dev);
++		snd_soc_unregister_component(&gdev->dev);
++	}
+ }
+ 
+ struct audioreach_module *q6apm_find_module_by_mid(struct q6apm_graph *graph, uint32_t mid)
+diff --git a/sound/soc/qcom/qdsp6/q6apm.h b/sound/soc/qcom/qdsp6/q6apm.h
+--- a/sound/soc/qcom/qdsp6/q6apm.h
++++ b/sound/soc/qcom/qdsp6/q6apm.h
+@@ -5,6 +5,7 @@
+ #include <linux/atomic.h>
+ #include <linux/slab.h>
+ #include <linux/wait.h>
++#include <linux/workqueue.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/sched.h>
+@@ -61,6 +62,8 @@
+ 	struct mutex cmd_lock;
+ 	struct mutex lock;
+ 	uint32_t state;
++	struct delayed_work probe_work;
++	bool audio_registered;
+ 
+ 	struct list_head widget_list;
+ 	struct idr graph_idr;

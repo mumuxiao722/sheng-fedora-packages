@@ -8,10 +8,10 @@
 %global DEVICE_NAME sheng
 %global PLATFORM_NAME sm8550
 %global V4L2LOOPBACK_VER 0.15.4
-%global KERNEL_SUFFIX -dsi-high1
+%global KERNEL_SUFFIX -dsi-apm-ready1
 
 Version:         %{KERNEL_RPMVER}
-Release:         17.%{DEVICE_NAME}%{?dist}
+Release:         18.%{DEVICE_NAME}%{?dist}
 ExclusiveArch:   aarch64
 Name:            kernel-%{PLATFORM_NAME}
 Summary:         Mainline Linux kernel for %{PLATFORM_NAME} devices (U-Boot boot)
@@ -46,6 +46,7 @@ Patch23:         0028-clk-qcom-clk-rcg2-quiet-init-timeout.patch
 
 Patch24:         0029-review-audio-lifetime-and-dsi-errors.patch
 Patch25:         0030-clk-qcom-park-dsi-rcgs-before-rate-change.patch
+Patch26:         0031-asoc-qcom-q6apm-wait-for-spf-before-registering.patch
 
 BuildRequires:   bc bison dwarves diffutils elfutils-devel findutils git-core hmaccalc hostname make openssl-devel perl-interpreter rsync tar which flex bzip2 xz zstd python3 python3-devel python3-pyyaml rust rust-src bindgen rustfmt clippy opencsd-devel net-tools
 BuildRequires:   clang lld llvm ccache patch
@@ -75,7 +76,7 @@ with the same layout as Fedora's kernel-devel.
 
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
-%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P21 -P22 -P23 -P24 -P25 -p1 -F0
+%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P21 -P22 -P23 -P24 -P25 -P26 -p1 -F0
 
 # Unpack the out-of-tree v4l2loopback source next to the kernel tree.  Fedora
 # keeps out-of-tree modules inside the kernel package (see
@@ -235,6 +236,12 @@ fi
 echo "SUCCESS: U-Boot boot files synced for ${KERNEL_RELEASE}"
 
 %changelog
+* Wed Dec 23 2026 Yong Zhang <zy349931@163.com> - 7.3.4-18.sheng
+- Retry SPF readiness from cancellable delayed work without blocking GPR probe.
+- Register APM audio components and children only after a ready response.
+- Drain initialization work before removal and unwind partial registration.
+- Keep SPF query errors and timeout diagnostics visible.
+
 * Wed Dec 23 2026 Yong Zhang <zy349931@163.com> - 7.3.4-17.sheng
 - Cache DSI RCG configuration until the programmed parent PLL is running.
 - Protect the parent clock rates while a DSI link is prepared.
