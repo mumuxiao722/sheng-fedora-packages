@@ -14,10 +14,9 @@ instantiate.
 
 Reprogram the controller from scratch when the frame generator fails to
 start on resume, reusing the bring-up sequence of the clock-stop-incapable
-path.  Peripherals parked in clock stop keep their device number and
-configuration, so only the clock-stop-incapable path waits for hardware
-enumeration.  Read the status table explicitly because qcom_swrm_init()
-clears pending enumeration interrupts after enabling auto enumeration.
+path.  Wait for hardware enumeration and read the status table explicitly
+because qcom_swrm_init() clears pending enumeration interrupts after
+enabling auto enumeration.
 Fall through to sdw_bus_exit_clk_stop() so the peripheral-side handshake
 still runs after recovery.
 
@@ -81,7 +80,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
-@@ -1723,6 +1739,44 @@
+@@ -1723,6 +1739,42 @@
  	clk_disable_unprepare(ctrl->hclk);
  }
  
@@ -103,6 +102,10 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	if (!swrm_wait_for_frame_gen_enabled(ctrl))
 +		dev_err(ctrl->dev, "link failed to connect\n");
 +
++	/* Wait for hardware auto-enumeration to populate the status table. */
++	wait_for_completion_timeout(&ctrl->enumeration,
++				    msecs_to_jiffies(TIMEOUT_MS));
++
 +	/*
 +	 * qcom_swrm_init() clears pending interrupts after enabling auto
 +	 * enumeration.  On an already-running bus enumeration can complete
@@ -114,19 +117,13 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	if (ctrl->slave_status) {
 +		qcom_swrm_enumerate(&ctrl->bus);
 +		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
-+	} else if (ctrl->clock_stop_not_supported) {
-+		/* wait for hw enumeration to complete */
-+		wait_for_completion_timeout(&ctrl->enumeration,
-+					    msecs_to_jiffies(TIMEOUT_MS));
-+		qcom_swrm_get_device_status(ctrl);
-+		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
 +	}
 +}
 +
  static int __maybe_unused swrm_runtime_resume(struct device *dev)
  {
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
-@@ -1745,21 +1799,7 @@
+@@ -1745,21 +1797,7 @@
  	}
  
  	if (ctrl->clock_stop_not_supported) {
@@ -149,7 +146,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1786,8 +1826,39 @@
+@@ -1786,8 +1824,39 @@
  				ctrl->intr_mask);
  
  		usleep_range(100, 105);
