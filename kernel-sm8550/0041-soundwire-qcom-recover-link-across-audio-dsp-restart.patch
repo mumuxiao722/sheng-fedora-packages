@@ -102,7 +102,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
-@@ -1723,12 +1741,82 @@
+@@ -1723,12 +1741,93 @@
  	clk_disable_unprepare(ctrl->hclk);
  }
  
@@ -178,6 +178,17 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  
 +	if (ctrl->hclk_kept) {
 +		ctrl->hclk_kept = false;
++		/*
++		 * The iface clock stayed prepared across the DSP reset, but its
++		 * LPASS macro hardware state was lost.  Toggle it so the macro
++		 * driver re-enables the SoundWire clock gate before reprogramming.
++		 */
++		clk_disable_unprepare(ctrl->hclk);
++		ret = clk_prepare_enable(ctrl->hclk);
++		if (ret) {
++			dev_err(ctrl->dev, "failed to enable iface clock: %d\n", ret);
++			return ret;
++		}
 +		swrm_restart_link(ctrl);
 +		return 0;
 +	}
@@ -185,7 +196,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	if (ctrl->wake_irq > 0) {
  		if (!irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq))) {
  			disable_irq_nosync(ctrl->wake_irq);
-@@ -1745,21 +1833,7 @@
+@@ -1745,21 +1844,7 @@
  	}
  
  	if (ctrl->clock_stop_not_supported) {
@@ -208,7 +219,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1786,8 +1860,39 @@
+@@ -1786,8 +1871,39 @@
  				ctrl->intr_mask);
  
  		usleep_range(100, 105);
@@ -250,7 +261,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  
  		ret = sdw_bus_exit_clk_stop(&ctrl->bus);
  		if (ret < 0)
-@@ -1802,6 +1907,18 @@
+@@ -1802,6 +1918,18 @@
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
  	int ret;
  
