@@ -69,7 +69,7 @@ diff --git a/drivers/remoteproc/qcom_q6v5.c b/drivers/remoteproc/qcom_q6v5.c
  	ret = wait_for_completion_timeout(&q6v5->stop_done, 5 * HZ);
  
  	qcom_smem_state_update_bits(q6v5->state, BIT(q6v5->stop_bit), 0);
-+	dev_info(q6v5->dev, "DBG_RPROC: q6v5_request_stop exit ret=%ld\n", ret);
++	dev_info(q6v5->dev, "DBG_RPROC: q6v5_request_stop exit ret=%d\n", ret);
  
  	return ret == 0 ? -ETIMEDOUT : 0;
  }
