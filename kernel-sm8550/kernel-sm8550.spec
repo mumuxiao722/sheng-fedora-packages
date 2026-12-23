@@ -51,6 +51,7 @@ Patch27:         0032-input-nvt-ts-quiet-recovery-logs.patch
 Patch28:         0033-soc-qcom-apr-restore-service-lookup-on-rebind.patch
 Patch29:         0034-debug-remoteproc-stop-trace.patch
 Patch30:         0035-debug-asoc-unregister-trace.patch
+Patch31:         0036-asoc-wcd-mbhc-fix-deinit-deadlock.patch
 
 BuildRequires:   bc bison dwarves diffutils elfutils-devel findutils git-core hmaccalc hostname make openssl-devel perl-interpreter rsync tar which flex bzip2 xz zstd python3 python3-devel python3-pyyaml rust rust-src bindgen rustfmt clippy opencsd-devel net-tools
 BuildRequires:   clang lld llvm ccache patch
@@ -80,7 +81,7 @@ with the same layout as Fedora's kernel-devel.
 
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
-%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P21 -P22 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -p1 -F0
+%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P21 -P22 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -p1 -F0
 
 # Unpack the out-of-tree v4l2loopback source next to the kernel tree.  Fedora
 # keeps out-of-tree modules inside the kernel package (see
