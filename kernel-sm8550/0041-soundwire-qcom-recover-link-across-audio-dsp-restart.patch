@@ -30,7 +30,7 @@ Based on upstream work by Ajay Kumar Nandam and Ravi Hothi.
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
-diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+diff --git drivers/soundwire/qcom.c drivers/soundwire/qcom.c
 --- a/drivers/soundwire/qcom.c
 +++ b/drivers/soundwire/qcom.c
 @@ -425,7 +425,7 @@
@@ -82,7 +82,20 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
-@@ -1723,6 +1739,70 @@
+@@ -1605,7 +1621,11 @@
+ 		goto err_init;
+ 	}
+ 
+-	clk_prepare_enable(ctrl->hclk);
++	ret = clk_prepare_enable(ctrl->hclk);
++	if (ret) {
++		dev_err(dev, "failed to enable iface clock: %d\n", ret);
++		goto err_init;
++	}
+ 
+ 	ctrl->dev = dev;
+ 	dev_set_drvdata(&pdev->dev, ctrl);
+@@ -1719,34 +1739,98 @@
  	clk_disable_unprepare(ctrl->hclk);
  }
  
@@ -96,6 +109,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +{
 +	int ret;
 +
++	dev_info(ctrl->dev, "DIAG41 restart begin\n");
 +	reinit_completion(&ctrl->enumeration);
 +	ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
 +	usleep_range(100, 105);
@@ -105,6 +119,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	usleep_range(100, 105);
 +	if (!swrm_wait_for_frame_gen_enabled(ctrl))
 +		dev_err(ctrl->dev, "link failed to connect\n");
++	dev_info(ctrl->dev, "DIAG41 frame gen done\n");
 +
 +	/*
 +	 * A peripheral that stayed attached across the DSP restart keeps its
@@ -119,6 +134,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	if (ret)
 +		dev_warn(ctrl->dev, "peripheral devnum broadcast failed: %d\n",
 +			 ret);
++	dev_info(ctrl->dev, "DIAG41 devnum broadcast ret=%d\n", ret);
 +	usleep_range(5000, 5010);
 +
 +	/* Restart auto enumeration now that peripherals are at address 0. */
@@ -138,10 +154,12 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	 * and update the bus core explicitly.
 +	 */
 +	qcom_swrm_get_device_status(ctrl);
++	dev_info(ctrl->dev, "DIAG41 enum wait done status=%08x\n", ctrl->slave_status);
 +	if (ctrl->slave_status) {
 +		qcom_swrm_enumerate(&ctrl->bus);
 +		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
 +	}
++	dev_info(ctrl->dev, "DIAG41 restart done\n");
 +
 +	/*
 +	 * Do not use the clock-stop path for a controller that just went
@@ -153,8 +171,25 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  static int __maybe_unused swrm_runtime_resume(struct device *dev)
  {
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
-@@ -1745,21 +1825,7 @@
++	bool wake_irq_disabled = false;
+ 	int ret;
+ 
+ 	if (ctrl->wake_irq > 0) {
+-		if (!irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
++		if (!irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq))) {
+ 			disable_irq_nosync(ctrl->wake_irq);
++			wake_irq_disabled = true;
++		}
  	}
+ 
+-	clk_prepare_enable(ctrl->hclk);
++	ret = clk_prepare_enable(ctrl->hclk);
++	if (ret) {
++		dev_err(ctrl->dev, "failed to enable iface clock: %d\n", ret);
++		if (wake_irq_disabled)
++			enable_irq(ctrl->wake_irq);
++		return ret;
++	}
  
  	if (ctrl->clock_stop_not_supported) {
 -		reinit_completion(&ctrl->enumeration);
@@ -176,7 +211,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1786,8 +1852,39 @@
+@@ -1773,8 +1857,39 @@
  				ctrl->intr_mask);
  
  		usleep_range(100, 105);

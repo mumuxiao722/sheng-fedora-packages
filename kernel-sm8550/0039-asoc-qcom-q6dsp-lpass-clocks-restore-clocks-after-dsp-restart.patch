@@ -24,7 +24,7 @@ Based on upstream work by Shawn Guo <shengchao.guo@oss.qualcomm.com>.
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
-diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+diff --git sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 --- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 +++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 @@ -8,6 +8,8 @@
@@ -175,7 +175,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  
  		cc->clks[id] = clk;
  
-@@ -174,12 +208,74 @@
+@@ -174,12 +208,82 @@
  			return ret;
  	}
  
@@ -209,12 +209,16 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
 +
 +	guard(mutex)(&cc->lock);
 +
++	dev_info(dev, "DIAG39 dsp_down enter\n");
 +	for (i = 0; i < Q6DSP_MAX_CLK_ID; i++) {
 +		struct q6dsp_clk *clk = cc->clks[i];
 +
-+		if (clk && clk->prepared)
++		if (clk && clk->prepared) {
++			dev_info(dev, "DIAG39 down %s\n", clk_hw_get_name(&clk->hw));
 +			clk->lost = true;
++		}
 +	}
++	dev_info(dev, "DIAG39 dsp_down exit\n");
  }
 -EXPORT_SYMBOL_GPL(q6dsp_clock_dev_probe);
 +EXPORT_SYMBOL_GPL(q6dsp_clock_dsp_down);
@@ -239,13 +243,16 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
 +
 +	guard(mutex)(&cc->lock);
 +
++	dev_info(dev, "DIAG39 dsp_up enter\n");
 +	for (i = 0; i < Q6DSP_MAX_CLK_ID; i++) {
 +		struct q6dsp_clk *clk = cc->clks[i];
 +
 +		if (!clk || !clk->lost)
 +			continue;
 +
++		dev_info(dev, "DIAG39 up %s\n", clk_hw_get_name(&clk->hw));
 +		ret = q6dsp_clk_request(cc, clk);
++		dev_info(dev, "DIAG39 up %s ret=%d\n", clk_hw_get_name(&clk->hw), ret);
 +		if (ret) {
 +			dev_err(dev, "Failed to restore %s: %d\n",
 +				clk_hw_get_name(&clk->hw), ret);
@@ -254,9 +261,10 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
 +
 +		clk->lost = false;
 +	}
++	dev_info(dev, "DIAG39 dsp_up exit\n");
 +}
 +EXPORT_SYMBOL_GPL(q6dsp_clock_dsp_up);
-diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h
+diff --git sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h
 --- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h
 +++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h
 @@ -26,5 +26,7 @@

@@ -16,7 +16,7 @@ failure so g_apm never outlives partial initialization.
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
-diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+diff --git sound/soc/qcom/qdsp6/q6apm.c sound/soc/qcom/qdsp6/q6apm.c
 --- a/sound/soc/qcom/qdsp6/q6apm.c
 +++ b/sound/soc/qcom/qdsp6/q6apm.c
 @@ -3,6 +3,7 @@
@@ -27,7 +27,16 @@ diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
  #include <linux/jiffies.h>
  #include <linux/kernel.h>
  #include <linux/module.h>
-@@ -902,20 +903,25 @@
+@@ -895,28 +896,41 @@
+ 	struct device *dev = apm->dev;
+ 	int ret;
+ 
++	dev_info(dev, "DIAG42 probe_work enter\n");
+ 	/* Do not expose DAIs until SPF can service their initial commands. */
+ 	ret = q6apm_get_apm_state(apm);
++	dev_info(dev, "DIAG42 get_state ret=%d\n", ret);
+ 	if (ret <= 0) {
+ 		schedule_delayed_work(&apm->probe_work, HZ);
  		return;
  	}
  
@@ -41,9 +50,13 @@ diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
 +		g_apm = apm;
 +
 +	/* Probe the deferred q6prm service synchronously before card bind. */
++	dev_info(dev, "DIAG42 rescan begin\n");
 +	bus_rescan_devices(&aprbus);
++	dev_info(dev, "DIAG42 rescan done\n");
 +
++	dev_info(dev, "DIAG42 register_component begin\n");
  	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
++	dev_info(dev, "DIAG42 register_component ret=%d\n", ret);
  	if (ret < 0) {
  		dev_err(dev, "failed to register q6apm: %d\n", ret);
 +		q6apm_unpublish(apm);
@@ -58,6 +71,47 @@ diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
 -	scoped_guard(mutex, &g_apm_lock)
 -		g_apm = apm;
 -
++	dev_info(dev, "DIAG42 populate begin\n");
  	ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
++	dev_info(dev, "DIAG42 populate ret=%d\n", ret);
  	if (ret) {
  		q6apm_unpublish(apm);
+ 		of_platform_depopulate(dev);
+@@ -926,6 +940,7 @@
+ 	}
+ 
+ 	apm->audio_registered = true;
++	dev_info(dev, "DIAG42 probe_work done\n");
+ }
+ 
+ static int apm_probe(gpr_device_t *gdev)
+@@ -954,6 +969,7 @@
+ 	/* Publish initialized data before enabling replies to the state query. */
+ 	smp_store_release(&dev->driver_data, apm);
+ 	gpr_set_callback(gdev, apm_callback);
++	dev_info(dev, "DIAG42 apm_probe schedule work\n");
+ 	schedule_delayed_work(&apm->probe_work, 0);
+ 
+ 	return 0;
+@@ -963,14 +979,21 @@
+ {
+ 	struct q6apm *apm = dev_get_drvdata(&gdev->dev);
+ 
++	dev_info(&gdev->dev, "DIAG42 remove enter\n");
+ 	/* Prevent a running readiness query from requeueing or publishing. */
+ 	disable_delayed_work_sync(&apm->probe_work);
++	dev_info(&gdev->dev, "DIAG42 work disabled\n");
+ 	q6apm_unpublish(apm);
+ 
+ 	if (apm->audio_registered) {
++		dev_info(&gdev->dev, "DIAG42 depopulate begin\n");
+ 		of_platform_depopulate(&gdev->dev);
++		dev_info(&gdev->dev, "DIAG42 depopulate done\n");
++		dev_info(&gdev->dev, "DIAG42 unregister begin\n");
+ 		snd_soc_unregister_component(&gdev->dev);
++		dev_info(&gdev->dev, "DIAG42 unregister done\n");
+ 	}
++	dev_info(&gdev->dev, "DIAG42 remove done\n");
+ }
+ 
+ struct audioreach_module *q6apm_find_module_by_mid(struct q6apm_graph *graph, uint32_t mid)
