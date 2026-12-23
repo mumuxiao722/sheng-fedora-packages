@@ -11,7 +11,53 @@ Signed-off-by: mumuxiao722 <zy349931@163.com>
 diff --git a/sound/soc/soc-core.c b/sound/soc/soc-core.c
 --- a/sound/soc/soc-core.c
 +++ b/sound/soc/soc-core.c
-@@ -1945,39 +1945,64 @@
+@@ -1425,18 +1425,29 @@
+ static void soc_remove_component(struct snd_soc_component *component,
+ 				 int probed)
+ {
++	dev_info(component->dev, "DBG_RPROC: soc_remove_component enter %s probed=%d\n",
++		 component->name, probed);
+ 
+ 	if (!component->card)
+ 		return;
+ 
+-	if (probed)
++	if (probed) {
++		dev_info(component->dev, "DBG_RPROC: component remove cb begin %s\n",
++			 component->name);
+ 		snd_soc_component_remove(component);
++		dev_info(component->dev, "DBG_RPROC: component remove cb done %s\n",
++			 component->name);
++	}
+ 
+ 	list_del_init(&component->card_list);
++	dev_info(component->dev, "DBG_RPROC: dapm_free begin %s\n", component->name);
+ 	snd_soc_dapm_free(snd_soc_component_to_dapm(component));
++	dev_info(component->dev, "DBG_RPROC: dapm_free done %s\n", component->name);
+ 	soc_cleanup_component_debugfs(component);
+ 	component->card = NULL;
+ 	snd_soc_component_module_put_when_remove(component);
++	dev_info(component->dev, "DBG_RPROC: soc_remove_component exit %s\n",
++		 component->name);
+ }
+ 
+ static int soc_probe_component(struct snd_soc_card *card,
+@@ -1568,11 +1579,14 @@
+ 	int i, order;
+ 
+ 	for_each_comp_order(order) {
++		pr_info("DBG_RPROC: remove_link_components order=%d\n", order);
+ 		for_each_card_rtds(card, rtd) {
+ 			for_each_rtd_components(rtd, i, component) {
+ 				if (component->driver->remove_order != order)
+ 					continue;
+ 
++				dev_info(component->dev, "DBG_RPROC: ordering remove %s\n",
++					 component->name);
+ 				soc_remove_component(component, 1);
+ 			}
+ 		}
+@@ -1945,39 +1959,64 @@
  {
  	struct snd_soc_pcm_runtime *rtd, *n;
  
@@ -77,7 +123,7 @@ diff --git a/sound/soc/soc-core.c b/sound/soc/soc-core.c
  }
  
  static void snd_soc_remove_device_links(struct snd_soc_card *card)
-@@ -1997,9 +2022,13 @@
+@@ -1997,9 +2036,13 @@
  	if (snd_soc_card_is_instantiated(card)) {
  		card->instantiated = false;
  
@@ -91,7 +137,7 @@ diff --git a/sound/soc/soc-core.c b/sound/soc/soc-core.c
  	}
  }
  
-@@ -2695,16 +2724,21 @@
+@@ -2695,16 +2738,21 @@
  	struct snd_soc_card *card = component->card;
  	bool instantiated;
  
@@ -113,7 +159,7 @@ diff --git a/sound/soc/soc-core.c b/sound/soc/soc-core.c
  }
  
  static int soc_component_initialize(struct snd_soc_component *component,
-@@ -2823,7 +2857,10 @@
+@@ -2823,7 +2871,10 @@
  	if (component_driver)
  		driver_name = component_driver->name;
  
@@ -124,7 +170,7 @@ diff --git a/sound/soc/soc-core.c b/sound/soc/soc-core.c
  
  	while (1) {
  		struct snd_soc_component *component = snd_soc_lookup_component_nolocked(dev, driver_name);
-@@ -2833,6 +2870,7 @@
+@@ -2833,6 +2884,7 @@
  
  		snd_soc_del_component_unlocked(component);
  	}
