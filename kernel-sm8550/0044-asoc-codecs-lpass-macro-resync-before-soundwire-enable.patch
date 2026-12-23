@@ -18,13 +18,19 @@ Signed-off-by: mumuxiao722 <zy349931@163.com>
 diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
 --- a/sound/soc/codecs/lpass-tx-macro.c
 +++ b/sound/soc/codecs/lpass-tx-macro.c
-@@ -2155,6 +2155,14 @@
+@@ -2151,10 +2151,20 @@
+ 	struct regmap *regmap = tx->regmap;
+ 	int ret;
+ 
++	dev_info(tx->dev, "DIAG44 tx gate en enter users=%d\n", tx->tx_mclk_users);
+ 	ret = pm_runtime_resume_and_get(tx->dev);
  	if (ret < 0)
  		return ret;
  
 +	/* The DSP reset may have cleared the macro registers while active */
 +	regcache_mark_dirty(regmap);
 +	ret = regcache_sync(regmap);
++	dev_info(tx->dev, "DIAG44 tx sync ret=%d users=%d\n", ret, tx->tx_mclk_users);
 +	if (ret) {
 +		pm_runtime_put_autosuspend(tx->dev);
 +		return ret;
@@ -33,16 +39,46 @@ diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro
  	ret = tx_macro_mclk_enable(tx, true);
  	if (ret) {
  		pm_runtime_put_autosuspend(tx->dev);
+@@ -2173,6 +2183,7 @@
+ 	struct tx_macro *tx = to_tx_macro(hw);
+ 	struct regmap *regmap = tx->regmap;
+ 
++	dev_info(tx->dev, "DIAG44 tx gate dis users=%d\n", tx->tx_mclk_users);
+ 	regmap_update_bits(regmap, CDC_TX_CLK_RST_CTRL_SWR_CONTROL,
+ 			   CDC_TX_SWR_CLK_EN_MASK, 0x0);
+ 
+@@ -2397,6 +2408,7 @@
+ 	struct tx_macro *tx = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	dev_info(dev, "DIAG44 tx rpm suspend enter users=%d\n", tx->tx_mclk_users);
+ 	regcache_cache_only(tx->regmap, true);
+ 
+ 	ret = pm_clk_suspend(dev);
+@@ -2415,6 +2427,7 @@
+ 	struct tx_macro *tx = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	dev_info(dev, "DIAG44 tx rpm resume enter users=%d\n", tx->tx_mclk_users);
+ 	ret = pm_clk_resume(dev);
+ 	if (ret) {
+ 		regcache_cache_only(tx->regmap, true);
 diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
 --- a/sound/soc/codecs/lpass-rx-macro.c
 +++ b/sound/soc/codecs/lpass-rx-macro.c
-@@ -3679,6 +3679,14 @@
+@@ -3675,10 +3675,20 @@
+ 	struct rx_macro *rx = to_rx_macro(hw);
+ 	int ret;
+ 
++	dev_info(rx->dev, "DIAG44 rx gate en enter\n");
+ 	ret = pm_runtime_resume_and_get(rx->dev);
  	if (ret < 0)
  		return ret;
  
 +	/* The DSP reset may have cleared the macro registers while active */
 +	regcache_mark_dirty(rx->regmap);
 +	ret = regcache_sync(rx->regmap);
++	dev_info(rx->dev, "DIAG44 rx sync ret=%d\n", ret);
 +	if (ret) {
 +		pm_runtime_put_autosuspend(rx->dev);
 +		return ret;
@@ -51,3 +87,27 @@ diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro
  	ret = rx_macro_mclk_enable(rx, true);
  	if (ret) {
  		clk_disable_unprepare(rx->mclk);
+@@ -3695,6 +3705,7 @@
+ {
+ 	struct rx_macro *rx = to_rx_macro(hw);
+ 
++	dev_info(rx->dev, "DIAG44 rx gate dis enter\n");
+ 	regmap_update_bits(rx->regmap, CDC_RX_CLK_RST_CTRL_SWR_CONTROL, 
+ 			   CDC_RX_SWR_CLK_EN_MASK, 0);
+ 
+@@ -3959,6 +3970,7 @@
+ 	struct rx_macro *rx = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	dev_info(dev, "DIAG44 rx rpm suspend\n");
+ 	regcache_cache_only(rx->regmap, true);
+ 
+ 	ret = pm_clk_suspend(dev);
+@@ -3977,6 +3989,7 @@
+ 	struct rx_macro *rx = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	dev_info(dev, "DIAG44 rx rpm resume enter\n");
+ 	ret = pm_clk_resume(dev);
+ 	if (ret) {
+ 		regcache_cache_only(rx->regmap, true);
