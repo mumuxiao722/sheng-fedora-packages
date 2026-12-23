@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Wed, 23 Dec 2026 22:45:00 +0800
+Subject: [PATCH] ASoC: codecs: lpass-tx/rx-macro: resync registers before SoundWire clock enable
+
+An ADSP restart clears the LPASS macro register state while the macro can
+stay runtime active if its SoundWire controller was active at the time of
+the crash.  SoundWire recovery then keeps the interface clock alive while
+the DSP is down and reprograms the controller on resume, but the macro
+registers are still reset and only the SoundWire clock gate is touched.
+
+Mark the macro regmap dirty and resync it in the SoundWire clock gate
+enable callback after runtime resume, so the hardware state matches the
+cached state before the controller is reprogrammed.
+
+Signed-off-by: mumuxiao722 <zy349931@163.com>
+---
+diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+--- a/sound/soc/codecs/lpass-tx-macro.c
++++ b/sound/soc/codecs/lpass-tx-macro.c
+@@ -2155,6 +2155,14 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	/* The DSP reset may have cleared the macro registers while active */
++	regcache_mark_dirty(regmap);
++	ret = regcache_sync(regmap);
++	if (ret) {
++		pm_runtime_put_autosuspend(tx->dev);
++		return ret;
++	}
++
+ 	ret = tx_macro_mclk_enable(tx, true);
+ 	if (ret) {
+ 		pm_runtime_put_autosuspend(tx->dev);
+diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
+--- a/sound/soc/codecs/lpass-rx-macro.c
++++ b/sound/soc/codecs/lpass-rx-macro.c
+@@ -3679,6 +3679,14 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	/* The DSP reset may have cleared the macro registers while active */
++	regcache_mark_dirty(rx->regmap);
++	ret = regcache_sync(rx->regmap);
++	if (ret) {
++		pm_runtime_put_autosuspend(rx->dev);
++		return ret;
++	}
++
+ 	ret = rx_macro_mclk_enable(rx, true);
+ 	if (ret) {
+ 		clk_disable_unprepare(rx->mclk);
