@@ -22,6 +22,10 @@ enumeration interrupts after enabling auto enumeration.  Fall through to
 sdw_bus_exit_clk_stop() so the peripheral-side handshake still runs after
 recovery.
 
+Keep the controller runtime active while the q6dsp clock controller reports
+the DSP down so autosuspend cannot touch LPASS registers without clocks,
+and reprogram it on resume.
+
 Also detect a stuck command FIFO on resume, reclaim a FIFO entry left by
 a bus clash after the wait expires, and flush the FIFO once before
 reporting overflow.
@@ -33,7 +37,23 @@ Signed-off-by: mumuxiao722 <zy349931@163.com>
 diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 --- a/drivers/soundwire/qcom.c
 +++ b/drivers/soundwire/qcom.c
-@@ -425,7 +425,7 @@
+@@ -11,6 +11,7 @@
+ #include <linux/of.h>
+ #include <linux/of_irq.h>
+ #include <linux/pm_runtime.h>
++#include <linux/soc/qcom/q6dsp-lpass-clocks.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+ #include <linux/slab.h>
+@@ -221,6 +222,7 @@
+ 	u32 slave_status;
+ 	u32 wr_fifo_depth;
+ 	bool clock_stop_not_supported;
++	bool hclk_kept;
+ };
+ 
+ struct qcom_swrm_data {
+@@ -425,7 +427,7 @@
  	return 0;
  }
  
@@ -42,7 +62,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  {
  	u32 fifo_outstanding_cmds, value;
  	int fifo_retry_count = SWR_OVERFLOW_RETRY_COUNT;
-@@ -438,17 +438,33 @@
+@@ -438,17 +440,33 @@
  
  		/* Check for space in write fifo before writing */
  		if (fifo_outstanding_cmds < ctrl->wr_fifo_depth)
@@ -82,7 +102,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
-@@ -1723,6 +1739,70 @@
+@@ -1723,12 +1741,82 @@
  	clk_disable_unprepare(ctrl->hclk);
  }
  
@@ -153,7 +173,19 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  static int __maybe_unused swrm_runtime_resume(struct device *dev)
  {
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
-@@ -1745,21 +1825,7 @@
+ 	bool wake_irq_disabled = false;
+ 	int ret;
+ 
++	if (ctrl->hclk_kept) {
++		ctrl->hclk_kept = false;
++		swrm_restart_link(ctrl);
++		return 0;
++	}
++
+ 	if (ctrl->wake_irq > 0) {
+ 		if (!irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq))) {
+ 			disable_irq_nosync(ctrl->wake_irq);
+@@ -1745,21 +1833,7 @@
  	}
  
  	if (ctrl->clock_stop_not_supported) {
@@ -176,7 +208,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1786,8 +1852,39 @@
+@@ -1786,8 +1860,39 @@
  				ctrl->intr_mask);
  
  		usleep_range(100, 105);
@@ -218,3 +250,22 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  
  		ret = sdw_bus_exit_clk_stop(&ctrl->bus);
  		if (ret < 0)
+@@ -1802,6 +1907,18 @@
+ 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	/*
++	 * The DSP is being restarted and LPASS clocks are marked lost.
++	 * Accessing the controller or its iface clock now can touch LPASS
++	 * registers without clocks and hang the interconnect.  Keep the
++	 * iface clock enabled and reprogram the controller on resume once
++	 * the DSP and its clocks are back.
++	 */
++	if (!q6dsp_clock_dsp_is_ready()) {
++		ctrl->hclk_kept = true;
++		return 0;
++	}
++
+ 	swrm_wait_for_wr_fifo_done(ctrl);
+ 	if (!ctrl->clock_stop_not_supported) {
+ 		/* Mask bus clash interrupt */
