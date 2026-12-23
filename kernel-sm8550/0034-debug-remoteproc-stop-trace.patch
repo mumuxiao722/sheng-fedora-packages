@@ -69,7 +69,7 @@ diff --git a/drivers/remoteproc/qcom_q6v5.c b/drivers/remoteproc/qcom_q6v5.c
  	ret = wait_for_completion_timeout(&q6v5->stop_done, 5 * HZ);
  
  	qcom_smem_state_update_bits(q6v5->state, BIT(q6v5->stop_bit), 0);
-+	dev_info(q6v5->dev, "DBG_RPROC: q6v5_request_stop exit ret=%d\n", ret);
++	dev_info(q6v5->dev, "DBG_RPROC: q6v5_request_stop exit ret=%ld\n", ret);
  
  	return ret == 0 ? -ETIMEDOUT : 0;
  }
@@ -195,7 +195,7 @@ diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
 diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
 --- a/sound/soc/qcom/qdsp6/q6apm.c
 +++ b/sound/soc/qcom/qdsp6/q6apm.c
-@@ -963,14 +963,19 @@
+@@ -963,14 +963,22 @@
  {
  	struct q6apm *apm = dev_get_drvdata(&gdev->dev);
  
@@ -204,10 +204,13 @@ diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
  	disable_delayed_work_sync(&apm->probe_work);
 +	dev_info(&gdev->dev, "DBG_RPROC: apm_remove work disabled\n");
  	q6apm_unpublish(apm);
++	dev_info(&gdev->dev, "DBG_RPROC: apm_remove unpublished\n");
  
  	if (apm->audio_registered) {
++		dev_info(&gdev->dev, "DBG_RPROC: apm_remove depopulate begin\n");
  		of_platform_depopulate(&gdev->dev);
-+		dev_info(&gdev->dev, "DBG_RPROC: apm_remove depopulated\n");
++		dev_info(&gdev->dev, "DBG_RPROC: apm_remove depopulate done\n");
++		dev_info(&gdev->dev, "DBG_RPROC: apm_remove unregister begin\n");
  		snd_soc_unregister_component(&gdev->dev);
 +		dev_info(&gdev->dev, "DBG_RPROC: apm_remove component unregistered\n");
  	}
@@ -215,6 +218,88 @@ diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
  }
  
  struct audioreach_module *q6apm_find_module_by_mid(struct q6apm_graph *graph, uint32_t mid)
+diff --git a/sound/soc/qcom/qdsp6/q6apm-dai.c b/sound/soc/qcom/qdsp6/q6apm-dai.c
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -1021,6 +1021,18 @@
+ 	.remove_order   = SND_SOC_COMP_ORDER_EARLY,
+ };
+ 
++static void q6apm_dai_dbg_release(void *data)
++{
++	struct device *dev = data;
++
++	dev_info(dev, "DBG_RPROC: q6apm_dai devres done\n");
++}
++
++static void q6apm_dai_remove(struct platform_device *pdev)
++{
++	dev_info(&pdev->dev, "DBG_RPROC: q6apm_dai remove enter\n");
++}
++
+ static int q6apm_dai_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -1041,6 +1053,10 @@
+ 
+ 	dev_set_drvdata(dev, pdata);
+ 
++	rc = devm_add_action_or_reset(dev, q6apm_dai_dbg_release, dev);
++	if (rc)
++		return rc;
++
+ 	return devm_snd_soc_register_component(dev, &q6apm_fe_dai_component, NULL, 0);
+ }
+ 
+@@ -1058,6 +1074,7 @@
+ 		.of_match_table = of_match_ptr(q6apm_dai_device_id),
+ 	},
+ 	.probe = q6apm_dai_probe,
++	.remove = q6apm_dai_remove,
+ };
+ module_platform_driver(q6apm_dai_platform_driver);
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -512,6 +512,18 @@
+ 	q6apm_lpass_dai_put_clocks(data);
+ }
+ 
++static void q6apm_lpass_dai_dbg_release(void *data)
++{
++	struct device *dev = data;
++
++	dev_info(dev, "DBG_RPROC: q6apm_lpass_dai devres done\n");
++}
++
++static void q6apm_lpass_dai_dev_remove(struct platform_device *pdev)
++{
++	dev_info(&pdev->dev, "DBG_RPROC: q6apm_lpass_dai remove enter\n");
++}
++
+ static int q6apm_lpass_dai_dev_probe(struct platform_device *pdev)
+ {
+ 	struct q6dsp_audio_port_dai_driver_config cfg;
+@@ -541,6 +553,10 @@
+ 	cfg.q6tdm_ops = &q6tdm_ops;
+ 	dais = q6dsp_audio_ports_set_config(dev, &cfg, &num_dais);
+ 
++	ret = devm_add_action_or_reset(dev, q6apm_lpass_dai_dbg_release, dev);
++	if (ret)
++		return ret;
++
+ 	return devm_snd_soc_register_component(dev, &q6apm_lpass_dai_component, dais, num_dais);
+ }
+ 
+@@ -558,6 +574,7 @@
+ 		.of_match_table = of_match_ptr(q6apm_lpass_dai_device_id),
+ 	},
+ 	.probe = q6apm_lpass_dai_dev_probe,
++	.remove = q6apm_lpass_dai_dev_remove,
+ };
+ module_platform_driver(q6apm_lpass_dai_platform_driver);
+ 
 diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
 --- a/sound/soc/qcom/qdsp6/q6prm.c
 +++ b/sound/soc/qcom/qdsp6/q6prm.c
