@@ -13,14 +13,14 @@ and restore of the codec cache fails, leaving the sound card unable to
 instantiate.
 
 Reprogram the controller from scratch when the frame generator fails to
-start on resume, reusing the bring-up configuration of the
-clock-stop-incapable path, force retained peripherals back to the
-enumeration address and restart auto enumeration, and avoid the clock-stop
-path until the next fresh controller probe.  Wait for hardware enumeration and read the status table explicitly
-because qcom_swrm_init() clears pending enumeration interrupts after
-enabling auto enumeration.
-Fall through to sdw_bus_exit_clk_stop() so the peripheral-side handshake
-still runs after recovery.
+start on resume, reusing the bring-up configuration of the clock-stop-
+incapable path, force retained peripherals back to the enumeration
+address and restart auto enumeration, and avoid the clock-stop path until
+the next fresh controller probe.  Wait for hardware enumeration and read
+the status table explicitly because qcom_swrm_init() clears pending
+enumeration interrupts after enabling auto enumeration.  Fall through to
+sdw_bus_exit_clk_stop() so the peripheral-side handshake still runs after
+recovery.
 
 Also detect a stuck command FIFO on resume, reclaim a FIFO entry left by
 a bus clash after the wait expires, and flush the FIFO once before
