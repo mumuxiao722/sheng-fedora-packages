@@ -11,7 +11,7 @@
 %global KERNEL_SUFFIX -dsi-apm-ready1
 
 Version:         %{KERNEL_RPMVER}
-Release:         18.%{DEVICE_NAME}%{?dist}
+Release:         19.%{DEVICE_NAME}%{?dist}
 ExclusiveArch:   aarch64
 Name:            kernel-%{PLATFORM_NAME}
 Summary:         Mainline Linux kernel for %{PLATFORM_NAME} devices (U-Boot boot)

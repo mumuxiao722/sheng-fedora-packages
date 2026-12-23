@@ -7,9 +7,9 @@ diff --git a/drivers/clk/qcom/clk-rcg2.c b/drivers/clk/qcom/clk-rcg2.c
  
 +/*
 + * DSI PLLs must be programmed before they are prepared. Cache the RCG
-+ * configuration while parked on XO, then apply it in .enable(), after CCF
-+ * has started the parent PLL. CLK_SET_RATE_GATE protects the entire parent
-+ * path while a link is prepared, including a PLL shared by two DSI hosts.
++ * configuration while stopped and apply it in .enable() after CCF starts
++ * the parent PLL. Do not park at probe since that parent may not be running
++ * yet. CLK_SET_RATE_GATE protects shared PLLs while a link is prepared.
 + */
 +static int clk_rcg2_dsi_configure(struct clk_rcg2 *rcg,
 +				  const struct freq_tbl *f)
@@ -88,7 +88,7 @@ diff --git a/drivers/clk/qcom/clk-rcg2.c b/drivers/clk/qcom/clk-rcg2.c
 +}
 +
 +const struct clk_ops clk_byte2_shared_ops = {
-+	.init = clk_rcg2_shared_init,
++	.init = clk_rcg2_shared_no_init_park,
 +	.enable = clk_rcg2_shared_enable,
 +	.disable = clk_rcg2_shared_disable,
 +	.get_parent = clk_rcg2_shared_get_parent,
@@ -101,7 +101,7 @@ diff --git a/drivers/clk/qcom/clk-rcg2.c b/drivers/clk/qcom/clk-rcg2.c
 +EXPORT_SYMBOL_GPL(clk_byte2_shared_ops);
 +
 +const struct clk_ops clk_pixel_shared_ops = {
-+	.init = clk_rcg2_shared_init,
++	.init = clk_rcg2_shared_no_init_park,
 +	.enable = clk_rcg2_shared_enable,
 +	.disable = clk_rcg2_shared_disable,
 +	.get_parent = clk_rcg2_shared_get_parent,
