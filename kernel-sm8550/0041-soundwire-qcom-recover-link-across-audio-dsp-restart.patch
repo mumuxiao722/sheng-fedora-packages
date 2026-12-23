@@ -82,7 +82,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
-@@ -1723,6 +1739,75 @@
+@@ -1723,12 +1739,82 @@
  	clk_disable_unprepare(ctrl->hclk);
  }
  
@@ -158,7 +158,14 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  static int __maybe_unused swrm_runtime_resume(struct device *dev)
  {
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
-@@ -1745,21 +1830,7 @@
+ 	bool wake_irq_disabled = false;
+ 	int ret;
+ 
++	dev_info(dev, "DIAG41 resume begin cns=%d\n", ctrl->clock_stop_not_supported);
+ 	if (ctrl->wake_irq > 0) {
+ 		if (!irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq))) {
+ 			disable_irq_nosync(ctrl->wake_irq);
+@@ -1745,21 +1831,7 @@
  	}
  
  	if (ctrl->clock_stop_not_supported) {
@@ -181,7 +188,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1786,8 +1857,39 @@
+@@ -1786,8 +1858,39 @@
  				ctrl->intr_mask);
  
  		usleep_range(100, 105);
@@ -223,3 +230,21 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  
  		ret = sdw_bus_exit_clk_stop(&ctrl->bus);
  		if (ret < 0)
+@@ -1802,7 +1905,9 @@
+ 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	dev_info(dev, "DIAG41 suspend begin cns=%d\n", ctrl->clock_stop_not_supported);
+ 	swrm_wait_for_wr_fifo_done(ctrl);
++	dev_info(dev, "DIAG41 suspend fifo done\n");
+ 	if (!ctrl->clock_stop_not_supported) {
+ 		/* Mask bus clash interrupt */
+ 		ctrl->intr_mask &= ~SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
+@@ -1827,6 +1932,7 @@
+ 	}
+ 
+ 	clk_disable_unprepare(ctrl->hclk);
++	dev_info(dev, "DIAG41 suspend done\n");
+ 
+ 	usleep_range(300, 305);
+ 
