@@ -82,7 +82,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
-@@ -1723,12 +1739,82 @@
+@@ -1723,6 +1739,70 @@
  	clk_disable_unprepare(ctrl->hclk);
  }
  
@@ -96,7 +96,6 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +{
 +	int ret;
 +
-+	dev_info(ctrl->dev, "DIAG41 restart begin\n");
 +	reinit_completion(&ctrl->enumeration);
 +	ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
 +	usleep_range(100, 105);
@@ -106,7 +105,6 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	usleep_range(100, 105);
 +	if (!swrm_wait_for_frame_gen_enabled(ctrl))
 +		dev_err(ctrl->dev, "link failed to connect\n");
-+	dev_info(ctrl->dev, "DIAG41 frame gen done\n");
 +
 +	/*
 +	 * A peripheral that stayed attached across the DSP restart keeps its
@@ -121,7 +119,6 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	if (ret)
 +		dev_warn(ctrl->dev, "peripheral devnum broadcast failed: %d\n",
 +			 ret);
-+	dev_info(ctrl->dev, "DIAG41 devnum broadcast ret=%d\n", ret);
 +	usleep_range(5000, 5010);
 +
 +	/* Restart auto enumeration now that peripherals are at address 0. */
@@ -141,12 +138,10 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	 * and update the bus core explicitly.
 +	 */
 +	qcom_swrm_get_device_status(ctrl);
-+	dev_info(ctrl->dev, "DIAG41 enum wait done status=%08x\n", ctrl->slave_status);
 +	if (ctrl->slave_status) {
 +		qcom_swrm_enumerate(&ctrl->bus);
 +		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
 +	}
-+	dev_info(ctrl->dev, "DIAG41 restart done\n");
 +
 +	/*
 +	 * Do not use the clock-stop path for a controller that just went
@@ -158,14 +153,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  static int __maybe_unused swrm_runtime_resume(struct device *dev)
  {
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
- 	bool wake_irq_disabled = false;
- 	int ret;
- 
-+	dev_info(dev, "DIAG41 resume begin cns=%d\n", ctrl->clock_stop_not_supported);
- 	if (ctrl->wake_irq > 0) {
- 		if (!irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq))) {
- 			disable_irq_nosync(ctrl->wake_irq);
-@@ -1745,21 +1831,7 @@
+@@ -1745,21 +1825,7 @@
  	}
  
  	if (ctrl->clock_stop_not_supported) {
@@ -188,7 +176,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1786,8 +1858,39 @@
+@@ -1786,8 +1852,39 @@
  				ctrl->intr_mask);
  
  		usleep_range(100, 105);
@@ -230,21 +218,3 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  
  		ret = sdw_bus_exit_clk_stop(&ctrl->bus);
  		if (ret < 0)
-@@ -1802,7 +1905,9 @@
- 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
- 	int ret;
- 
-+	dev_info(dev, "DIAG41 suspend begin cns=%d\n", ctrl->clock_stop_not_supported);
- 	swrm_wait_for_wr_fifo_done(ctrl);
-+	dev_info(dev, "DIAG41 suspend fifo done\n");
- 	if (!ctrl->clock_stop_not_supported) {
- 		/* Mask bus clash interrupt */
- 		ctrl->intr_mask &= ~SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
-@@ -1827,6 +1932,7 @@
- 	}
- 
- 	clk_disable_unprepare(ctrl->hclk);
-+	dev_info(dev, "DIAG41 suspend done\n");
- 
- 	usleep_range(300, 305);
- 
