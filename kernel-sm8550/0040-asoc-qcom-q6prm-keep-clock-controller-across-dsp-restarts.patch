@@ -31,7 +31,7 @@ Based on upstream work by Shawn Guo <shengchao.guo@oss.qualcomm.com>.
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
-diff --git sound/soc/qcom/qdsp6/q6prm.c sound/soc/qcom/qdsp6/q6prm.c
+diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
 --- a/sound/soc/qcom/qdsp6/q6prm.c
 +++ b/sound/soc/qcom/qdsp6/q6prm.c
 @@ -8,22 +8,57 @@
@@ -258,8 +258,8 @@ diff --git sound/soc/qcom/qdsp6/q6prm.c sound/soc/qcom/qdsp6/q6prm.c
  
  	cc = devm_kzalloc(dev, sizeof(*cc), GFP_KERNEL);
  	if (!cc)
-@@ -222,10 +346,47 @@
- 	init_waitqueue_head(&cc->wait);
+@@ -223,10 +347,47 @@
+ 	/* Pairs with the acquire load in prm_callback(). */
  	smp_store_release(&dev->driver_data, cc);
  
 -	if (!q6apm_is_adsp_ready())
@@ -308,7 +308,7 @@ diff --git sound/soc/qcom/qdsp6/q6prm.c sound/soc/qcom/qdsp6/q6prm.c
  }
  
  #ifdef CONFIG_OF
-@@ -238,6 +399,7 @@
+@@ -239,6 +400,7 @@
  
  static gpr_driver_t prm_driver = {
  	.probe = prm_probe,
@@ -316,7 +316,7 @@ diff --git sound/soc/qcom/qdsp6/q6prm.c sound/soc/qcom/qdsp6/q6prm.c
  	.gpr_callback = prm_callback,
  	.driver = {
  		.name = "qcom-prm",
-@@ -245,6 +407,27 @@
+@@ -246,6 +408,27 @@
  	},
  };
  
@@ -345,7 +345,7 @@ diff --git sound/soc/qcom/qdsp6/q6prm.c sound/soc/qcom/qdsp6/q6prm.c
 +
  MODULE_DESCRIPTION("Q6 Proxy Resource Manager");
  MODULE_LICENSE("GPL");
-diff --git sound/soc/qcom/Kconfig sound/soc/qcom/Kconfig
+diff --git a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
 --- a/sound/soc/qcom/Kconfig
 +++ b/sound/soc/qcom/Kconfig
 @@ -116,6 +116,7 @@

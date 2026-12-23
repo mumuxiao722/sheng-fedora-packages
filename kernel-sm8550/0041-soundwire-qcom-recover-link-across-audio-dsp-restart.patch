@@ -30,7 +30,7 @@ Based on upstream work by Ajay Kumar Nandam and Ravi Hothi.
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
-diff --git drivers/soundwire/qcom.c drivers/soundwire/qcom.c
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 --- a/drivers/soundwire/qcom.c
 +++ b/drivers/soundwire/qcom.c
 @@ -425,7 +425,7 @@

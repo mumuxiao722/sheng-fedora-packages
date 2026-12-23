@@ -16,7 +16,7 @@ failure so g_apm never outlives partial initialization.
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
-diff --git sound/soc/qcom/qdsp6/q6apm.c sound/soc/qcom/qdsp6/q6apm.c
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
 --- a/sound/soc/qcom/qdsp6/q6apm.c
 +++ b/sound/soc/qcom/qdsp6/q6apm.c
 @@ -3,6 +3,7 @@

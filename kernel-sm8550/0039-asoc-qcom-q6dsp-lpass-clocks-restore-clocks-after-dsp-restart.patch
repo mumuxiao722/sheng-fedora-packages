@@ -24,7 +24,7 @@ Based on upstream work by Shawn Guo <shengchao.guo@oss.qualcomm.com>.
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
-diff --git sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 --- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 +++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 @@ -8,6 +8,8 @@
@@ -264,7 +264,7 @@ diff --git sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c sound/soc/qcom/qdsp6/q6dsp-
 +	dev_info(dev, "DIAG39 dsp_up exit\n");
 +}
 +EXPORT_SYMBOL_GPL(q6dsp_clock_dsp_up);
-diff --git sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h
+diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h
 --- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h
 +++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h
 @@ -26,5 +26,7 @@
