@@ -33,7 +33,7 @@ jobs:
     env:
       CC: ccache gcc
       CXX: ccache g++
-      CCACHE_MAXSIZE: 2G
+      CCACHE_MAXSIZE: 4G
       CCACHE_SLOPPINESS: file_macro,locale,time_macros
       CCACHE_NOHASHDIR: 'true'
       CCACHE_DIR: ${{ github.workspace }}/.ccache
