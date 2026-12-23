@@ -178,7 +178,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
  }
  EXPORT_SYMBOL_GPL(q6prm_set_lpass_clock);
  
-@@ -207,10 +262,79 @@
+@@ -207,10 +262,76 @@
  	return 0;
  }
  
@@ -199,8 +199,6 @@ diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
 +static int q6prm_clkctl_attach(struct q6prm *prm)
 +{
 +	struct device *dev = prm->dev;
-+
-+	dev_info(dev, "DIAG40 attach enter\n");
 +	struct q6prm_clkctl *ctl = NULL, *iter;
 +	struct device_node *np;
 +
@@ -245,7 +243,6 @@ diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
 +	}
 +
 +	prm->clkctl = ctl;
-+	dev_info(dev, "DIAG40 attach done pdev=%p\n", ctl->pdev);
 +
 +	return 0;
 +}
@@ -258,32 +255,20 @@ diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
  
  	cc = devm_kzalloc(dev, sizeof(*cc), GFP_KERNEL);
  	if (!cc)
-@@ -223,10 +347,47 @@
- 	/* Pairs with the acquire load in prm_callback(). */
- 	smp_store_release(&dev->driver_data, cc);
- 
--	if (!q6apm_is_adsp_ready())
-+	dev_info(dev, "DIAG40 prm_probe enter\n");
-+	if (!q6apm_is_adsp_ready()) {
-+		dev_info(dev, "DIAG40 not ready, defer\n");
+@@ -225,7 +346,32 @@
+ 	if (!q6apm_is_adsp_ready())
  		return -EPROBE_DEFER;
-+	}
-+	dev_info(dev, "DIAG40 ready\n");
-+
+ 
+-	return devm_of_platform_populate(dev);
 +	/* Replies to clock restore requests must reach prm_callback() */
 +	gpr_set_callback(gdev, prm_callback);
 +
 +	ret = q6prm_clkctl_attach(cc);
-+	dev_info(dev, "DIAG40 attach ret=%d\n", ret);
 +	if (ret)
 +		return ret;
 +
-+	if (cc->clkctl) {
-+		dev_info(dev, "DIAG40 dsp_up begin\n");
++	if (cc->clkctl)
 +		q6dsp_clock_dsp_up(&cc->clkctl->pdev->dev);
-+		dev_info(dev, "DIAG40 dsp_up done\n");
-+	}
-+	dev_info(dev, "DIAG40 prm_probe done\n");
 +
 +	return 0;
 +}
@@ -293,22 +278,18 @@ diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
 +	struct q6prm *prm = dev_get_drvdata(&gdev->dev);
 +	struct q6prm_clkctl *ctl = prm ? prm->clkctl : NULL;
 +
-+	dev_info(&gdev->dev, "DIAG40 prm_remove enter ctl=%p\n", ctl);
 +	if (!ctl)
 +		return;
 +
 +	/* Fail new clock requests first, then mark what the DSP dropped */
 +	scoped_guard(mutex, &q6prm_clkctl_lock)
 +		ctl->prm = NULL;
-+	dev_info(&gdev->dev, "DIAG40 detached\n");
- 
--	return devm_of_platform_populate(dev);
++
 +	q6dsp_clock_dsp_down(&ctl->pdev->dev);
-+	dev_info(&gdev->dev, "DIAG40 prm_remove done\n");
  }
  
  #ifdef CONFIG_OF
-@@ -239,6 +400,7 @@
+@@ -238,6 +384,7 @@
  
  static gpr_driver_t prm_driver = {
  	.probe = prm_probe,
@@ -316,7 +297,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
  	.gpr_callback = prm_callback,
  	.driver = {
  		.name = "qcom-prm",
-@@ -246,6 +408,27 @@
+@@ -245,6 +392,27 @@
  	},
  };
  
