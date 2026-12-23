@@ -81,7 +81,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
-@@ -1723,6 +1739,64 @@
+@@ -1723,6 +1739,77 @@
  	clk_disable_unprepare(ctrl->hclk);
  }
  
@@ -120,6 +120,18 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +			 ret);
 +	usleep_range(5000, 5010);
 +
++	{
++		u8 v0 = 0, v1 = 0;
++		int r0, r1;
++
++		mutex_lock(&ctrl->bus.msg_lock);
++		r0 = qcom_swrm_cmd_fifo_rd_cmd(ctrl, 0, SDW_SCP_DEVID_0, 1, &v0);
++		r1 = qcom_swrm_cmd_fifo_rd_cmd(ctrl, 1, SDW_SCP_DEVID_0, 1, &v1);
++		mutex_unlock(&ctrl->bus.msg_lock);
++		dev_warn(ctrl->dev, "diag dev0 r=%d v=%02x dev1 r=%d v=%02x\n",
++			 r0, v0, r1, v1);
++	}
++
 +	/* Restart auto enumeration now that peripherals are at address 0. */
 +	ctrl->reg_write(ctrl, SWRM_ENUMERATOR_CFG_ADDR, 0);
 +	usleep_range(1000, 1005);
@@ -137,6 +149,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	 * and update the bus core explicitly.
 +	 */
 +	qcom_swrm_get_device_status(ctrl);
++	dev_warn(ctrl->dev, "diag slave_status=%08x\n", ctrl->slave_status);
 +	if (ctrl->slave_status) {
 +		qcom_swrm_enumerate(&ctrl->bus);
 +		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
@@ -146,7 +159,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  static int __maybe_unused swrm_runtime_resume(struct device *dev)
  {
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
-@@ -1745,21 +1819,7 @@
+@@ -1745,21 +1832,7 @@
  	}
  
  	if (ctrl->clock_stop_not_supported) {
@@ -169,7 +182,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1786,8 +1846,39 @@
+@@ -1786,8 +1859,39 @@
  				ctrl->intr_mask);
  
  		usleep_range(100, 105);
