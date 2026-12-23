@@ -18,7 +18,9 @@ nothing for it.
 Fold the prepare/unprepare ops of the rate and vote clocks into one pair
 so both kinds share the request/release helpers used by the restore path.
 A mutex serializes prepare/unprepare against dsp_down/up, and driver data
-is published before the clocks can be prepared.
+is published before the clocks can be prepared.  Export the DSP readiness
+state so consumers with runtime PM callbacks can avoid touching LPASS
+hardware while the DSP is down.
 
 Based on upstream work by Shawn Guo <shengchao.guo@oss.qualcomm.com>.
 
@@ -27,7 +29,7 @@ Signed-off-by: mumuxiao722 <zy349931@163.com>
 diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 --- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 +++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
-@@ -8,6 +8,8 @@
+@@ -8,8 +8,11 @@
  #include <linux/device.h>
  #include <linux/platform_device.h>
  #include <linux/of.h>
@@ -35,8 +37,11 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
 +#include <linux/cleanup.h>
  #include <linux/slab.h>
  #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
++#include <linux/soc/qcom/q6dsp-lpass-clocks.h>
  #include "q6dsp-lpass-clocks.h"
-@@ -22,6 +24,10 @@
+ 
+ #define Q6DSP_MAX_CLK_ID			105
+@@ -22,6 +25,10 @@
  	int attributes;
  	int rate;
  	uint32_t handle;
@@ -47,7 +52,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  	struct clk_hw hw;
  };
  
-@@ -29,17 +35,45 @@
+@@ -29,17 +36,54 @@
  
  struct q6dsp_cc {
  	struct device *dev;
@@ -57,6 +62,15 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  	const struct q6dsp_clk_desc *desc;
  };
  
++/* False while the DSP is down and consumers must not touch LPASS hardware */
++static bool q6dsp_dsp_ready = true;
++
++bool q6dsp_clock_dsp_is_ready(void)
++{
++	return READ_ONCE(q6dsp_dsp_ready);
++}
++EXPORT_SYMBOL_GPL(q6dsp_clock_dsp_is_ready);
++
 +static int q6dsp_clk_request(struct q6dsp_cc *cc, struct q6dsp_clk *clk)
 +{
 +	if (clk->vote)
@@ -95,7 +109,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  }
  
  static void clk_q6dsp_unprepare(struct clk_hw *hw)
-@@ -47,8 +81,14 @@
+@@ -47,8 +91,14 @@
  	struct q6dsp_clk *clk = to_q6dsp_clk(hw);
  	struct q6dsp_cc *cc = dev_get_drvdata(clk->dev);
  
@@ -112,7 +126,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  }
  
  static int clk_q6dsp_set_rate(struct clk_hw *hw, unsigned long rate,
-@@ -83,26 +123,9 @@
+@@ -83,26 +133,9 @@
  	.recalc_rate	= clk_q6dsp_recalc_rate,
  };
  
@@ -141,7 +155,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  };
  
  
-@@ -146,6 +169,16 @@
+@@ -146,6 +179,16 @@
  	cc->dev = dev;
  	q6dsp_clks = desc->clks;
  
@@ -158,7 +172,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  	for (i = 0; i < desc->num_clks; i++) {
  		unsigned int id = q6dsp_clks[i].clk_id;
  		struct clk_init_data init = {
-@@ -160,12 +193,13 @@
+@@ -160,12 +203,13 @@
  		clk->dev = dev;
  		clk->q6dsp_clk_id = q6dsp_clks[i].q6dsp_clk_id;
  		clk->rate = q6dsp_clks[i].rate;
@@ -175,7 +189,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  
  		cc->clks[id] = clk;
  
-@@ -174,12 +208,74 @@
+@@ -174,12 +218,77 @@
  			return ret;
  	}
  
@@ -209,6 +223,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
 +
 +	guard(mutex)(&cc->lock);
 +
++	WRITE_ONCE(q6dsp_dsp_ready, false);
 +	for (i = 0; i < Q6DSP_MAX_CLK_ID; i++) {
 +		struct q6dsp_clk *clk = cc->clks[i];
 +
@@ -254,6 +269,8 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
 +
 +		clk->lost = false;
 +	}
++
++	WRITE_ONCE(q6dsp_dsp_ready, true);
 +}
 +EXPORT_SYMBOL_GPL(q6dsp_clock_dsp_up);
 diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h
@@ -267,3 +284,15 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h b/sound/soc/qcom/qdsp6/q6
 +void q6dsp_clock_dsp_up(struct device *dev);
  
  #endif  /* __Q6DSP_AUDIO_CLOCKS_H__ */
+diff --git a/include/linux/soc/qcom/q6dsp-lpass-clocks.h b/include/linux/soc/qcom/q6dsp-lpass-clocks.h
+new file mode 100644
+--- /dev/null
++++ b/include/linux/soc/qcom/q6dsp-lpass-clocks.h
+@@ -0,0 +1,7 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_SOC_QCOM_Q6DSP_LPASS_CLOCKS_H
++#define _LINUX_SOC_QCOM_Q6DSP_LPASS_CLOCKS_H
++
++bool q6dsp_clock_dsp_is_ready(void);
++
++#endif /* _LINUX_SOC_QCOM_Q6DSP_LPASS_CLOCKS_H */
