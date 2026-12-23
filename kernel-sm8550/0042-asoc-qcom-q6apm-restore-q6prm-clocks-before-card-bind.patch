@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Wed, 23 Dec 2026 21:20:00 +0800
+Subject: [PATCH] ASoC: qcom: q6apm: restore q6prm clocks before card bind
+
+After an ADSP restart, q6apm's delayed readiness work registers the
+audio component and creates its child devices as soon as the component
+is available.  A card whose other components are still bound can then
+bind and resume the LPASS macros and SoundWire controllers before the
+deferred q6prm probe has restored the clocks the DSP dropped.
+
+Publish g_apm once SPF answers, rescan aprbus to probe the deferred
+q6prm service synchronously, and only then register the q6apm component
+and create children.  Keep unpublishing on component registration
+failure so g_apm never outlives partial initialization.
+
+Signed-off-by: mumuxiao722 <zy349931@163.com>
+---
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -3,6 +3,7 @@
+ 
+ #include <dt-bindings/soc/qcom,gpr.h>
+ #include <linux/delay.h>
++#include <linux/device/bus.h>
+ #include <linux/jiffies.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+@@ -902,20 +903,25 @@
+ 		return;
+ 	}
+ 
++	/*
++	 * Publish before probing deferred consumers: q6prm restores the
++	 * clocks that LPASS macros and SoundWire controllers hold prepared
++	 * across the DSP restart, and that must happen before a sound card
++	 * can bind and resume those consumers.
++	 */
++	scoped_guard(mutex, &g_apm_lock)
++		g_apm = apm;
++
++	/* Probe the deferred q6prm service synchronously before card bind. */
++	bus_rescan_devices(&aprbus);
++
+ 	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
+ 	if (ret < 0) {
+ 		dev_err(dev, "failed to register q6apm: %d\n", ret);
++		q6apm_unpublish(apm);
+ 		return;
+ 	}
+ 
+-	/*
+-	 * Publish before creating children: a successful child probe can
+-	 * retry deferred q6prm consumers, which must see the ready APM.
+-	 * The callback is already installed and all state is initialized.
+-	 */
+-	scoped_guard(mutex, &g_apm_lock)
+-		g_apm = apm;
+-
+ 	ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
+ 	if (ret) {
+ 		q6apm_unpublish(apm);
