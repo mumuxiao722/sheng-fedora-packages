@@ -1,42 +1,41 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: mumuxiao722 <zy349931@163.com>
 Date: Wed, 23 Dec 2026 22:45:00 +0800
-Subject: [PATCH] ASoC: codecs: lpass-tx/rx-macro: resync registers before SoundWire clock enable
+Subject: [PATCH] ASoC: codecs: lpass-tx/rx-macro: re-request clocks before SoundWire enable
 
-An ADSP restart clears the LPASS macro register state while the macro can
-stay runtime active if its SoundWire controller was active at the time of
-the crash.  SoundWire recovery then keeps the interface clock alive while
-the DSP is down and reprograms the controller on resume, but the macro
-registers are still reset and only the SoundWire clock gate is touched.
+An ADSP restart drops all LPASS clock votes even if a macro remains
+runtime active because its SoundWire controller was active at the time
+of the crash.  When the recovered SoundWire controller later enables its
+interface clock, the macro's parent clocks are logically enabled in the
+clock framework but their hardware requests are gone, so the controller
+cannot start the frame generator and capture or playback fails with
+SoundWire command errors.
 
-Mark the macro regmap dirty and resync it in the SoundWire clock gate
-enable callback after runtime resume, so the hardware state matches the
-cached state before the controller is reprogrammed.
+Release and re-request the macro's PM clocks in the SoundWire clock gate
+enable callback after runtime resume, before enabling the MCLK and the
+SoundWire clock gate.
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
 diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
 --- a/sound/soc/codecs/lpass-tx-macro.c
 +++ b/sound/soc/codecs/lpass-tx-macro.c
-@@ -2151,10 +2151,26 @@
- 	struct regmap *regmap = tx->regmap;
- 	int ret;
- 
-+	dev_info(tx->dev, "DIAG44 tx gate en enter users=%d\n", tx->tx_mclk_users);
- 	ret = pm_runtime_resume_and_get(tx->dev);
+@@ -2155,6 +2155,23 @@
  	if (ret < 0)
  		return ret;
  
-+	/* Re-request the parent LPASS clocks in case the DSP forgot them */
++	/*
++	 * A DSP restart drops the parent LPASS clock requests while the macro
++	 * can stay runtime active.  Re-request them before touching the macro
++	 * or enabling its SoundWire clock gate.
++	 */
 +	ret = pm_clk_suspend(tx->dev);
-+	dev_info(tx->dev, "DIAG44 tx pmclk off ret=%d\n", ret);
-+	ret = pm_clk_resume(tx->dev);
-+	dev_info(tx->dev, "DIAG44 tx pmclk on ret=%d\n", ret);
++	if (ret) {
++		pm_runtime_put_autosuspend(tx->dev);
++		return ret;
++	}
 +
-+	/* The DSP reset may have cleared the macro registers while active */
-+	regcache_mark_dirty(regmap);
-+	ret = regcache_sync(regmap);
-+	dev_info(tx->dev, "DIAG44 tx sync ret=%d users=%d\n", ret, tx->tx_mclk_users);
++	ret = pm_clk_resume(tx->dev);
 +	if (ret) {
 +		pm_runtime_put_autosuspend(tx->dev);
 +		return ret;
@@ -45,81 +44,26 @@ diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro
  	ret = tx_macro_mclk_enable(tx, true);
  	if (ret) {
  		pm_runtime_put_autosuspend(tx->dev);
-@@ -2173,6 +2189,7 @@
- 	struct tx_macro *tx = to_tx_macro(hw);
- 	struct regmap *regmap = tx->regmap;
- 
-+	dev_info(tx->dev, "DIAG44 tx gate dis users=%d\n", tx->tx_mclk_users);
- 	regmap_update_bits(regmap, CDC_TX_CLK_RST_CTRL_SWR_CONTROL,
- 			   CDC_TX_SWR_CLK_EN_MASK, 0x0);
- 
-@@ -2397,6 +2414,7 @@
- 	struct tx_macro *tx = dev_get_drvdata(dev);
- 	int ret;
- 
-+	dev_info(dev, "DIAG44 tx rpm suspend enter users=%d\n", tx->tx_mclk_users);
- 	regcache_cache_only(tx->regmap, true);
- 
- 	ret = pm_clk_suspend(dev);
-@@ -2415,6 +2433,7 @@
- 	struct tx_macro *tx = dev_get_drvdata(dev);
- 	int ret;
- 
-+	dev_info(dev, "DIAG44 tx rpm resume enter users=%d\n", tx->tx_mclk_users);
- 	ret = pm_clk_resume(dev);
- 	if (ret) {
- 		regcache_cache_only(tx->regmap, true);
 diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
 --- a/sound/soc/codecs/lpass-rx-macro.c
 +++ b/sound/soc/codecs/lpass-rx-macro.c
-@@ -3675,10 +3675,26 @@
- 	struct rx_macro *rx = to_rx_macro(hw);
- 	int ret;
- 
-+	dev_info(rx->dev, "DIAG44 rx gate en enter\n");
- 	ret = pm_runtime_resume_and_get(rx->dev);
+@@ -3679,6 +3679,19 @@
  	if (ret < 0)
  		return ret;
  
-+	/* Re-request the parent LPASS clocks in case the DSP forgot them */
++	/*
++	 * A DSP restart drops the parent LPASS clock requests while the macro
++	 * can stay runtime active.  Re-request them before touching the macro
++	 * or enabling its SoundWire clock gate.
++	 */
 +	ret = pm_clk_suspend(rx->dev);
-+	dev_info(rx->dev, "DIAG44 rx pmclk off ret=%d\n", ret);
-+	ret = pm_clk_resume(rx->dev);
-+	dev_info(rx->dev, "DIAG44 rx pmclk on ret=%d\n", ret);
-+
-+	/* The DSP reset may have cleared the macro registers while active */
-+	regcache_mark_dirty(rx->regmap);
-+	ret = regcache_sync(rx->regmap);
-+	dev_info(rx->dev, "DIAG44 rx sync ret=%d\n", ret);
-+	if (ret) {
-+		pm_runtime_put_autosuspend(rx->dev);
++	if (ret)
 +		return ret;
-+	}
++
++	ret = pm_clk_resume(rx->dev);
++	if (ret)
++		return ret;
 +
  	ret = rx_macro_mclk_enable(rx, true);
  	if (ret) {
  		clk_disable_unprepare(rx->mclk);
-@@ -3695,6 +3711,7 @@
- {
- 	struct rx_macro *rx = to_rx_macro(hw);
- 
-+	dev_info(rx->dev, "DIAG44 rx gate dis enter\n");
- 	regmap_update_bits(rx->regmap, CDC_RX_CLK_RST_CTRL_SWR_CONTROL, 
- 			   CDC_RX_SWR_CLK_EN_MASK, 0);
- 
-@@ -3959,6 +3976,7 @@
- 	struct rx_macro *rx = dev_get_drvdata(dev);
- 	int ret;
- 
-+	dev_info(dev, "DIAG44 rx rpm suspend\n");
- 	regcache_cache_only(rx->regmap, true);
- 
- 	ret = pm_clk_suspend(dev);
-@@ -3977,6 +3995,7 @@
- 	struct rx_macro *rx = dev_get_drvdata(dev);
- 	int ret;
- 
-+	dev_info(dev, "DIAG44 rx rpm resume enter\n");
- 	ret = pm_clk_resume(dev);
- 	if (ret) {
- 		regcache_cache_only(rx->regmap, true);
