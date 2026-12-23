@@ -1,0 +1,30 @@
+diff --git a/drivers/input/touchscreen/nt36532e/nt36xxx.c b/drivers/input/touchscreen/nt36532e/nt36xxx.c
+--- a/drivers/input/touchscreen/nt36532e/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36532e/nt36xxx.c
+@@ -1312,7 +1312,7 @@
+     CTP_SPI_READ(ts->client, buf, 64+1);	//read 64bytes history
+ 
+ 	//print all data
+-	NVT_ERR("fw history 0x%X: \n", fw_history_addr);
++	NVT_LOG("fw history 0x%X: \n", fw_history_addr);
+ 	for (i = 0; i < 4; i++) {
+ 		snprintf(str, sizeof(str),
+ 				"%02X %02X %02X %02X %02X %02X %02X %02X  "
+@@ -1321,7 +1321,7 @@
+ 				buf[5+i*16], buf[6+i*16], buf[7+i*16], buf[8+i*16],
+ 				buf[9+i*16], buf[10+i*16], buf[11+i*16], buf[12+i*16],
+ 				buf[13+i*16], buf[14+i*16], buf[15+i*16], buf[16+i*16]);
+-		NVT_ERR("%s", str);
++		NVT_LOG("%s", str);
+ 	}
+ 
+ 	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+@@ -1366,7 +1366,7 @@
+ #if NVT_TOUCH_WDT_RECOVERY
+ 	/* ESD protect by WDT */
+ 	if (nvt_wdt_fw_recovery(fw_state)) {
+-		NVT_ERR("Recover for fw reset, %02X\n", fw_state[1]);
++		NVT_LOG("Recover for fw reset, %02X\n", fw_state[1]);
+ 		if (fw_state[1] == 0xFE) {
+ 			nvt_sw_reset_idle();
+ 		}

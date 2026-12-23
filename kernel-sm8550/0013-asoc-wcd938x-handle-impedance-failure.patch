@@ -28,7 +28,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  	if (!c1 || !x1) {
 -		dev_err(component->dev, "Impedance detect ramp error, c1=%d, x1=0x%x\n",
 -			c1, x1);
-+		dev_warn(component->dev, "Impedance ramp failed, c1=%d, x1=0x%x\n",
++		dev_dbg(component->dev, "Impedance ramp failed, c1=%d, x1=0x%x\n",
 +			 c1, x1);
  		goto ramp_down;
  	}
