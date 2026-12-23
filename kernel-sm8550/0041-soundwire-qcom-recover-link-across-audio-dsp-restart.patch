@@ -81,7 +81,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
-@@ -1723,6 +1739,65 @@
+@@ -1723,6 +1739,64 @@
  	clk_disable_unprepare(ctrl->hclk);
  }
  
@@ -108,17 +108,16 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	/*
 +	 * A peripheral that stayed attached across the DSP restart keeps its
 +	 * old device number and does not emit a new attach event, while the
-+	 * reset controller lost its attachment table.  Force its SoundWire
-+	 * registers back to defaults so it responds at the enumeration
-+	 * address again.
++	 * reset controller lost its attachment table.  Put it back at the
++	 * enumeration device number and restart auto enumeration.
 +	 */
 +	mutex_lock(&ctrl->bus.msg_lock);
 +	ret = sdw_bwrite_no_pm_unlocked(&ctrl->bus, SDW_BROADCAST_DEV_NUM,
-+					SDW_SCP_CTRL, SDW_SCP_CTRL_FORCE_RESET);
++					SDW_SCP_DEVNUMBER, 0);
 +	mutex_unlock(&ctrl->bus.msg_lock);
 +	if (ret)
-+		dev_dbg(ctrl->dev, "peripheral reset broadcast failed: %d\n",
-+			ret);
++		dev_warn(ctrl->dev, "peripheral devnum broadcast failed: %d\n",
++			 ret);
 +	usleep_range(5000, 5010);
 +
 +	/* Restart auto enumeration now that peripherals are at address 0. */
@@ -147,7 +146,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  static int __maybe_unused swrm_runtime_resume(struct device *dev)
  {
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
-@@ -1745,21 +1820,7 @@
+@@ -1745,21 +1819,7 @@
  	}
  
  	if (ctrl->clock_stop_not_supported) {
@@ -170,7 +169,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1786,8 +1847,39 @@
+@@ -1786,8 +1846,39 @@
  				ctrl->intr_mask);
  
  		usleep_range(100, 105);
