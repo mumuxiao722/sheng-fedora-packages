@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Wed, 23 Dec 2026 21:50:00 +0800
+Subject: [PATCH] misc: fastrpc: initialize channel before registering devices
+
+fastrpc_rpmsg_probe() calls fastrpc_device_register(), which publishes
+the misc device with misc_register() before initializing the channel
+context refcount, lock, IDR and lists.  Userspace such as adsprpcd can
+open the new device immediately, racing with probe: kref_get() sees a
+zero refcount and later accesses use freed or uninitialized state.
+
+Initialize and publish the channel context before registering the misc
+devices, and clear the device driver data if registration or child
+population fails.
+
+Signed-off-by: mumuxiao722 <zy349931@163.com>
+---
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -2599,6 +2599,23 @@
+ 	data->poll_mode_supported = soc_data->poll_mode_supported ||
+ 		of_machine_get_match(fastrpc_poll_supported_machines);
+ 
++	/*
++	 * misc_register() publishes the character device immediately, so
++	 * userspace can open it before probe finishes.  Initialize the
++	 * channel context and publish it before registering any device.
++	 */
++	kref_init(&data->refcount);
++	atomic_set(&data->ctx_seq, 0);
++	rdev->dma_mask = &data->dma_mask;
++	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
++	INIT_LIST_HEAD(&data->users);
++	INIT_LIST_HEAD(&data->invoke_interrupted_mmaps);
++	spin_lock_init(&data->lock);
++	idr_init(&data->ctx_idr);
++	data->domain_id = domain_id;
++	data->rpdev = rpdev;
++	dev_set_drvdata(&rpdev->dev, data);
++
+ 	switch (domain_id) {
+ 	case ADSP_DOMAIN_ID:
+ 	case MDSP_DOMAIN_ID:
+@@ -2626,19 +2643,6 @@
+ 		goto err_free_data;
+ 	}
+ 
+-	kref_init(&data->refcount);
+-	atomic_set(&data->ctx_seq, 0);
+-
+-	rdev->dma_mask = &data->dma_mask;
+-	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
+-	INIT_LIST_HEAD(&data->users);
+-	INIT_LIST_HEAD(&data->invoke_interrupted_mmaps);
+-	spin_lock_init(&data->lock);
+-	idr_init(&data->ctx_idr);
+-	data->domain_id = domain_id;
+-	data->rpdev = rpdev;
+-	dev_set_drvdata(&rpdev->dev, data);
+-
+ 	err = of_platform_populate(rdev->of_node, NULL, NULL, rdev);
+ 	if (err)
+ 		goto err_deregister_fdev;
+@@ -2652,6 +2656,7 @@
+ 		misc_deregister(&data->secure_fdevice->miscdev);
+ 
+ err_free_data:
++	dev_set_drvdata(&rpdev->dev, NULL);
+ 	kfree(data);
+ 	return err;
+ }
