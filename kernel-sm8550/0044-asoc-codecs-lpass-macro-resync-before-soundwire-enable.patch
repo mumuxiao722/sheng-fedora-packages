@@ -18,7 +18,7 @@ Signed-off-by: mumuxiao722 <zy349931@163.com>
 diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
 --- a/sound/soc/codecs/lpass-tx-macro.c
 +++ b/sound/soc/codecs/lpass-tx-macro.c
-@@ -2151,10 +2151,20 @@
+@@ -2151,10 +2151,26 @@
  	struct regmap *regmap = tx->regmap;
  	int ret;
  
@@ -27,6 +27,12 @@ diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro
  	if (ret < 0)
  		return ret;
  
++	/* Re-request the parent LPASS clocks in case the DSP forgot them */
++	ret = pm_clk_suspend(tx->dev);
++	dev_info(tx->dev, "DIAG44 tx pmclk off ret=%d\n", ret);
++	ret = pm_clk_resume(tx->dev);
++	dev_info(tx->dev, "DIAG44 tx pmclk on ret=%d\n", ret);
++
 +	/* The DSP reset may have cleared the macro registers while active */
 +	regcache_mark_dirty(regmap);
 +	ret = regcache_sync(regmap);
@@ -39,7 +45,7 @@ diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro
  	ret = tx_macro_mclk_enable(tx, true);
  	if (ret) {
  		pm_runtime_put_autosuspend(tx->dev);
-@@ -2173,6 +2183,7 @@
+@@ -2173,6 +2189,7 @@
  	struct tx_macro *tx = to_tx_macro(hw);
  	struct regmap *regmap = tx->regmap;
  
@@ -47,7 +53,7 @@ diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro
  	regmap_update_bits(regmap, CDC_TX_CLK_RST_CTRL_SWR_CONTROL,
  			   CDC_TX_SWR_CLK_EN_MASK, 0x0);
  
-@@ -2397,6 +2408,7 @@
+@@ -2397,6 +2414,7 @@
  	struct tx_macro *tx = dev_get_drvdata(dev);
  	int ret;
  
@@ -55,7 +61,7 @@ diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro
  	regcache_cache_only(tx->regmap, true);
  
  	ret = pm_clk_suspend(dev);
-@@ -2415,6 +2427,7 @@
+@@ -2415,6 +2433,7 @@
  	struct tx_macro *tx = dev_get_drvdata(dev);
  	int ret;
  
@@ -66,7 +72,7 @@ diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro
 diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
 --- a/sound/soc/codecs/lpass-rx-macro.c
 +++ b/sound/soc/codecs/lpass-rx-macro.c
-@@ -3675,10 +3675,20 @@
+@@ -3675,10 +3675,26 @@
  	struct rx_macro *rx = to_rx_macro(hw);
  	int ret;
  
@@ -75,6 +81,12 @@ diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro
  	if (ret < 0)
  		return ret;
  
++	/* Re-request the parent LPASS clocks in case the DSP forgot them */
++	ret = pm_clk_suspend(rx->dev);
++	dev_info(rx->dev, "DIAG44 rx pmclk off ret=%d\n", ret);
++	ret = pm_clk_resume(rx->dev);
++	dev_info(rx->dev, "DIAG44 rx pmclk on ret=%d\n", ret);
++
 +	/* The DSP reset may have cleared the macro registers while active */
 +	regcache_mark_dirty(rx->regmap);
 +	ret = regcache_sync(rx->regmap);
@@ -87,7 +99,7 @@ diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro
  	ret = rx_macro_mclk_enable(rx, true);
  	if (ret) {
  		clk_disable_unprepare(rx->mclk);
-@@ -3695,6 +3705,7 @@
+@@ -3695,6 +3711,7 @@
  {
  	struct rx_macro *rx = to_rx_macro(hw);
  
@@ -95,7 +107,7 @@ diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro
  	regmap_update_bits(rx->regmap, CDC_RX_CLK_RST_CTRL_SWR_CONTROL, 
  			   CDC_RX_SWR_CLK_EN_MASK, 0);
  
-@@ -3959,6 +3970,7 @@
+@@ -3959,6 +3976,7 @@
  	struct rx_macro *rx = dev_get_drvdata(dev);
  	int ret;
  
@@ -103,7 +115,7 @@ diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro
  	regcache_cache_only(rx->regmap, true);
  
  	ret = pm_clk_suspend(dev);
-@@ -3977,6 +3989,7 @@
+@@ -3977,6 +3995,7 @@
  	struct rx_macro *rx = dev_get_drvdata(dev);
  	int ret;
  
