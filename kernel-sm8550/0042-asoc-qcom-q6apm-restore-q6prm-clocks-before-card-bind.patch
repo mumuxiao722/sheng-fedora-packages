@@ -14,8 +14,23 @@ q6prm service synchronously, and only then register the q6apm component
 and create children.  Keep unpublishing on component registration
 failure so g_apm never outlives partial initialization.
 
+Keep readiness work pending when the bus rescan fails or LPASS clocks
+are not restored yet. Publish no audio component or children until the
+restore barrier succeeds; keep APM available for deferred PRM probes.
+
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
+diff --git a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
+--- a/sound/soc/qcom/Kconfig
++++ b/sound/soc/qcom/Kconfig
+@@ -108,6 +108,7 @@
+ 
+ config SND_SOC_QDSP6_APM
+ 	tristate
++	select SND_SOC_QDSP6_COMMON
+ 	select SND_SOC_QDSP6_APM_DAI
+ 	select SND_SOC_QDSP6_APM_LPASS_DAI
+ 
 diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
 --- a/sound/soc/qcom/qdsp6/q6apm.c
 +++ b/sound/soc/qcom/qdsp6/q6apm.c
@@ -27,7 +42,15 @@ diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
  #include <linux/jiffies.h>
  #include <linux/kernel.h>
  #include <linux/module.h>
-@@ -902,20 +903,25 @@
+@@ -12,6 +13,7 @@
+ #include <linux/sched.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/apr.h>
++#include <linux/soc/qcom/q6dsp-lpass-clocks.h>
+ #include <linux/wait.h>
+ #include <sound/soc.h>
+ #include <sound/soc-dapm.h>
+@@ -902,19 +904,29 @@
  		return;
  	}
  
@@ -41,7 +64,12 @@ diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
 +		g_apm = apm;
 +
 +	/* Probe the deferred q6prm service synchronously before card bind. */
-+	bus_rescan_devices(&aprbus);
++	ret = bus_rescan_devices(&aprbus);
++	if (ret || !q6dsp_clock_dsp_is_ready()) {
++		/* Leave APM published so deferred PRM probes can retry. */
++		schedule_delayed_work(&apm->probe_work, HZ);
++		return;
++	}
 +
  	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
  	if (ret < 0) {
@@ -49,7 +77,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
 +		q6apm_unpublish(apm);
  		return;
  	}
- 
+-
 -	/*
 -	 * Publish before creating children: a successful child probe can
 -	 * retry deferred q6prm consumers, which must see the ready APM.
@@ -57,7 +85,6 @@ diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
 -	 */
 -	scoped_guard(mutex, &g_apm_lock)
 -		g_apm = apm;
--
+ 
  	ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
  	if (ret) {
- 		q6apm_unpublish(apm);

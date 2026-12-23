@@ -8,10 +8,10 @@
 %global DEVICE_NAME sheng
 %global PLATFORM_NAME sm8550
 %global V4L2LOOPBACK_VER 0.15.4
-%global KERNEL_SUFFIX -dsi-apm-ready1
+%global KERNEL_SUFFIX -dsi-apm-review1
 
 Version:         %{KERNEL_RPMVER}
-Release:         23.%{DEVICE_NAME}%{?dist}
+Release:         24.%{DEVICE_NAME}%{?dist}
 ExclusiveArch:   aarch64
 Name:            kernel-%{PLATFORM_NAME}
 Summary:         Mainline Linux kernel for %{PLATFORM_NAME} devices (U-Boot boot)

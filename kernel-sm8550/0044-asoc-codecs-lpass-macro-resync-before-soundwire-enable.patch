@@ -15,8 +15,44 @@ Release and re-request the macro's PM clocks in the SoundWire clock gate
 enable callback after runtime resume, before enabling the MCLK and the
 SoundWire clock gate.
 
+Balance the RX runtime PM reference on either PM-clock failure, as in
+the TX path. Also fix the existing MCLK failure unwind to drop the PM
+reference instead of an unrelated clock reference. Failed clock
+preparation has no matching unprepare call.
+
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
+diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
+--- a/sound/soc/codecs/lpass-rx-macro.c
++++ b/sound/soc/codecs/lpass-rx-macro.c
+@@ -3679,9 +3679,26 @@
+ 	if (ret < 0)
+ 		return ret;
+ 
++	/*
++	 * A DSP restart drops the parent LPASS clock requests while the macro
++	 * can stay runtime active.  Re-request them before touching the macro
++	 * or enabling its SoundWire clock gate.
++	 */
++	ret = pm_clk_suspend(rx->dev);
++	if (ret) {
++		pm_runtime_put_autosuspend(rx->dev);
++		return ret;
++	}
++
++	ret = pm_clk_resume(rx->dev);
++	if (ret) {
++		pm_runtime_put_autosuspend(rx->dev);
++		return ret;
++	}
++
+ 	ret = rx_macro_mclk_enable(rx, true);
+ 	if (ret) {
+-		clk_disable_unprepare(rx->mclk);
++		pm_runtime_put_autosuspend(rx->dev);
+ 		return ret;
+ 	}
+ 
 diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
 --- a/sound/soc/codecs/lpass-tx-macro.c
 +++ b/sound/soc/codecs/lpass-tx-macro.c
@@ -44,26 +80,3 @@ diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro
  	ret = tx_macro_mclk_enable(tx, true);
  	if (ret) {
  		pm_runtime_put_autosuspend(tx->dev);
-diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
---- a/sound/soc/codecs/lpass-rx-macro.c
-+++ b/sound/soc/codecs/lpass-rx-macro.c
-@@ -3679,6 +3679,19 @@
- 	if (ret < 0)
- 		return ret;
- 
-+	/*
-+	 * A DSP restart drops the parent LPASS clock requests while the macro
-+	 * can stay runtime active.  Re-request them before touching the macro
-+	 * or enabling its SoundWire clock gate.
-+	 */
-+	ret = pm_clk_suspend(rx->dev);
-+	if (ret)
-+		return ret;
-+
-+	ret = pm_clk_resume(rx->dev);
-+	if (ret)
-+		return ret;
-+
- 	ret = rx_macro_mclk_enable(rx, true);
- 	if (ret) {
- 		clk_disable_unprepare(rx->mclk);
