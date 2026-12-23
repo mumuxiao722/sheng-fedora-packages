@@ -1,0 +1,284 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Wed, 23 Dec 2026 15:10:00 +0800
+Subject: [PATCH] TEMP debug: trace remoteproc stop and APR removal paths
+
+Temporary debug-only patch used to locate the ADSP recovery hang.
+Not for upstream submission.
+
+Signed-off-by: mumuxiao722 <zy349931@163.com>
+---
+diff --git a/drivers/remoteproc/qcom_common.c b/drivers/remoteproc/qcom_common.c
+--- a/drivers/remoteproc/qcom_common.c
++++ b/drivers/remoteproc/qcom_common.c
+@@ -226,7 +226,9 @@
+ {
+ 	struct qcom_rproc_glink *glink = to_glink_subdev(subdev);
+ 
++	dev_info(glink->dev, "DBG_RPROC: glink_subdev_stop enter\n");
+ 	qcom_glink_smem_unregister(glink->edge);
++	dev_info(glink->dev, "DBG_RPROC: glink_subdev_stop exit\n");
+ 	glink->edge = NULL;
+ }
+ 
+@@ -339,7 +341,9 @@
+ {
+ 	struct qcom_rproc_subdev *smd = to_smd_subdev(subdev);
+ 
++	dev_info(smd->dev, "DBG_RPROC: smd_subdev_stop enter\n");
+ 	qcom_smd_unregister_edge(smd->edge);
++	dev_info(smd->dev, "DBG_RPROC: smd_subdev_stop exit\n");
+ 	smd->edge = NULL;
+ }
+ 
+diff --git a/drivers/remoteproc/qcom_q6v5.c b/drivers/remoteproc/qcom_q6v5.c
+--- a/drivers/remoteproc/qcom_q6v5.c
++++ b/drivers/remoteproc/qcom_q6v5.c
+@@ -112,12 +112,16 @@
+  */
+ int qcom_q6v5_unprepare(struct qcom_q6v5 *q6v5)
+ {
++	dev_info(q6v5->dev, "DBG_RPROC: q6v5_unprepare enter\n");
+ 	q6v5_handover_irq_disable(q6v5, true);
++	dev_info(q6v5->dev, "DBG_RPROC: q6v5_unprepare handover irq disabled\n");
+ 
+ 	q6v5_load_state_toggle(q6v5, false);
++	dev_info(q6v5->dev, "DBG_RPROC: q6v5_unprepare load state toggled\n");
+ 
+ 	/* Disable interconnect vote, in case handover never happened */
+ 	icc_set_bw(q6v5->path, 0, 0);
++	dev_info(q6v5->dev, "DBG_RPROC: q6v5_unprepare exit\n");
+ 
+ 	return !q6v5->handover_issued;
+ }
+@@ -235,15 +239,20 @@
+ 	q6v5->running = false;
+ 
+ 	/* A watchdog/fatal IRQ clears running; logical crashes still need a stop. */
+-	if (!was_running || qcom_sysmon_shutdown_acked(sysmon))
++	if (!was_running || qcom_sysmon_shutdown_acked(sysmon)) {
++		dev_info(q6v5->dev, "DBG_RPROC: q6v5_request_stop skip was_running=%d\n",
++			 was_running);
+ 		return 0;
++	}
+ 
++	dev_info(q6v5->dev, "DBG_RPROC: q6v5_request_stop enter\n");
+ 	qcom_smem_state_update_bits(q6v5->state,
+ 				    BIT(q6v5->stop_bit), BIT(q6v5->stop_bit));
+ 
+ 	ret = wait_for_completion_timeout(&q6v5->stop_done, 5 * HZ);
+ 
+ 	qcom_smem_state_update_bits(q6v5->state, BIT(q6v5->stop_bit), 0);
++	dev_info(q6v5->dev, "DBG_RPROC: q6v5_request_stop exit ret=%ld\n", ret);
+ 
+ 	return ret == 0 ? -ETIMEDOUT : 0;
+ }
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -408,13 +408,16 @@
+ 	int dtb_ret;
+ 	int ret;
+ 
++	dev_info(pas->dev, "DBG_RPROC: pas_stop enter\n");
+ 	ret = qcom_q6v5_request_stop(&pas->q6v5, pas->sysmon);
+ 	if (ret == -ETIMEDOUT)
+ 		dev_err(pas->dev, "timed out on wait\n");
++	dev_info(pas->dev, "DBG_RPROC: pas_stop request_stop done ret=%d\n", ret);
+ 
+ 	ret = qcom_pas_shutdown(pas->pas_id);
+ 	if (ret && pas->decrypt_shutdown)
+ 		ret = qcom_pas_shutdown_poll_decrypt(pas);
++	dev_info(pas->dev, "DBG_RPROC: pas_stop shutdown done ret=%d\n", ret);
+ 
+ 	if (ret)
+ 		dev_err(pas->dev, "failed to shutdown: %d\n", ret);
+@@ -432,9 +435,11 @@
+ 
+ 	qcom_pas_unmap_carveout(rproc, pas->mem_phys, pas->mem_size);
+ 
++	dev_info(pas->dev, "DBG_RPROC: pas_stop unprepare/done\n");
+ 	handover = qcom_q6v5_unprepare(&pas->q6v5);
+ 	if (handover)
+ 		qcom_pas_handover(&pas->q6v5);
++	dev_info(pas->dev, "DBG_RPROC: pas_stop exit handover=%d\n", handover);
+ 
+ 	if (pas->smem_host_id)
+ 		ret = qcom_smem_bust_hwspin_lock_by_host(pas->smem_host_id);
+@@ -582,6 +587,7 @@
+ {
+ 	struct qcom_pas *pas = rproc->priv;
+ 
++	dev_info(pas->dev, "DBG_RPROC: pas_coredump enter\n");
+ 	pas->mem_region = qcom_pas_ctx_map(pas->pas_ctx);
+ 	if (!pas->mem_region)
+ 		return;
+@@ -589,6 +595,7 @@
+ 	rproc_coredump(rproc);
+ 	iounmap(pas->mem_region);
+ 	pas->mem_region = NULL;
++	dev_info(pas->dev, "DBG_RPROC: pas_coredump exit\n");
+ }
+ 
+ static const struct rproc_ops qcom_pas_ops = {
+diff --git a/drivers/rpmsg/qcom_glink_smem.c b/drivers/rpmsg/qcom_glink_smem.c
+--- a/drivers/rpmsg/qcom_glink_smem.c
++++ b/drivers/rpmsg/qcom_glink_smem.c
+@@ -371,11 +371,15 @@
+ {
+ 	struct qcom_glink *glink = smem->glink;
+ 
++	dev_info(&smem->dev, "DBG_RPROC: glink_smem_unregister enter\n");
+ 	disable_irq(smem->irq);
++	dev_info(&smem->dev, "DBG_RPROC: glink_smem disable_irq done\n");
+ 
+ 	qcom_glink_native_remove(glink);
++	dev_info(&smem->dev, "DBG_RPROC: glink_smem native_remove done\n");
+ 
+ 	mbox_free_channel(smem->mbox_chan);
++	dev_info(&smem->dev, "DBG_RPROC: glink_smem mbox_free done\n");
+ 	device_unregister(&smem->dev);
+ }
+ EXPORT_SYMBOL_GPL(qcom_glink_smem_unregister);
+diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
+--- a/drivers/soc/qcom/apr.c
++++ b/drivers/soc/qcom/apr.c
+@@ -279,8 +279,11 @@
+ 	/* Pairs with the acquire load in gpr_do_rx_callback(). */
+ 	old = xchg_release(&gdev->svc.callback, cb);
+ 
+-	if (!cb && old)
++	if (!cb && old) {
++		dev_info(&gdev->dev, "DBG_RPROC: gpr flush enter\n");
+ 		flush_workqueue(pr->rxwq);
++		dev_info(&gdev->dev, "DBG_RPROC: gpr flush exit\n");
++	}
+ }
+ EXPORT_SYMBOL_GPL(gpr_set_callback);
+ 
+@@ -450,15 +453,20 @@
+ 	struct apr_driver *adrv = to_apr_driver(dev->driver);
+ 	struct packet_router *apr = dev_get_drvdata(adev->dev.parent);
+ 
+-	if (adrv->remove)
++	dev_info(dev, "DBG_RPROC: apr_device_remove enter %s\n", dev_name(dev));
++	if (adrv->remove) {
+ 		adrv->remove(adev);
++		dev_info(dev, "DBG_RPROC: apr_device_remove driver remove done\n");
++	}
+ 
+ 	spin_lock(&apr->svcs_lock);
+ 	idr_remove(&apr->svcs_idr, adev->svc.id);
+ 	spin_unlock(&apr->svcs_lock);
++	dev_info(dev, "DBG_RPROC: apr_device_remove idr removed\n");
+ 
+ 	/* Stop new service lookups before draining in-flight callbacks. */
+ 	gpr_set_callback(adev, NULL);
++	dev_info(dev, "DBG_RPROC: apr_device_remove exit\n");
+ }
+ 
+ static int apr_uevent(const struct device *dev, struct kobj_uevent_env *env)
+@@ -729,9 +737,13 @@
+ {
+ 	struct packet_router *apr = dev_get_drvdata(&rpdev->dev);
+ 
++	dev_info(&rpdev->dev, "DBG_RPROC: apr_remove enter\n");
+ 	pdr_handle_release(apr->pdr);
++	dev_info(&rpdev->dev, "DBG_RPROC: apr_remove pdr released\n");
+ 	device_for_each_child(&rpdev->dev, NULL, apr_remove_device);
++	dev_info(&rpdev->dev, "DBG_RPROC: apr_remove children removed\n");
+ 	destroy_workqueue(apr->rxwq);
++	dev_info(&rpdev->dev, "DBG_RPROC: apr_remove exit\n");
+ }
+ 
+ /*
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -963,14 +963,19 @@
+ {
+ 	struct q6apm *apm = dev_get_drvdata(&gdev->dev);
+ 
++	dev_info(&gdev->dev, "DBG_RPROC: apm_remove enter\n");
+ 	/* Prevent a running readiness query from requeueing or publishing. */
+ 	disable_delayed_work_sync(&apm->probe_work);
++	dev_info(&gdev->dev, "DBG_RPROC: apm_remove work disabled\n");
+ 	q6apm_unpublish(apm);
+ 
+ 	if (apm->audio_registered) {
+ 		of_platform_depopulate(&gdev->dev);
++		dev_info(&gdev->dev, "DBG_RPROC: apm_remove depopulated\n");
+ 		snd_soc_unregister_component(&gdev->dev);
++		dev_info(&gdev->dev, "DBG_RPROC: apm_remove component unregistered\n");
+ 	}
++	dev_info(&gdev->dev, "DBG_RPROC: apm_remove exit\n");
+ }
+ 
+ struct audioreach_module *q6apm_find_module_by_mid(struct q6apm_graph *graph, uint32_t mid)
+diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
+--- a/sound/soc/qcom/qdsp6/q6prm.c
++++ b/sound/soc/qcom/qdsp6/q6prm.c
+@@ -236,8 +236,14 @@
+ MODULE_DEVICE_TABLE(of, prm_device_id);
+ #endif
+ 
++static void prm_remove(gpr_device_t *gdev)
++{
++	dev_info(&gdev->dev, "DBG_RPROC: prm_remove enter\n");
++}
++
+ static gpr_driver_t prm_driver = {
+ 	.probe = prm_probe,
++	.remove = prm_remove,
+ 	.gpr_callback = prm_callback,
+ 	.driver = {
+ 		.name = "qcom-prm",
+diff --git a/sound/soc/qcom/qdsp6/q6prm-clocks.c b/sound/soc/qcom/qdsp6/q6prm-clocks.c
+--- a/sound/soc/qcom/qdsp6/q6prm-clocks.c
++++ b/sound/soc/qcom/qdsp6/q6prm-clocks.c
+@@ -116,12 +116,18 @@
+ MODULE_DEVICE_TABLE(of, q6prm_clock_device_id);
+ #endif
+ 
++static void q6prm_clock_remove(struct platform_device *pdev)
++{
++	dev_info(&pdev->dev, "DBG_RPROC: q6prm_clock_remove enter\n");
++}
++
+ static struct platform_driver q6prm_clock_platform_driver = {
+ 	.driver = {
+ 		.name = "q6prm-lpass-clock",
+ 		.of_match_table = of_match_ptr(q6prm_clock_device_id),
+ 	},
+ 	.probe = q6dsp_clock_dev_probe,
++	.remove = q6prm_clock_remove,
+ };
+ module_platform_driver(q6prm_clock_platform_driver);
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+--- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
++++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+@@ -126,6 +126,13 @@
+ 	return ERR_PTR(-ENOENT);
+ }
+ 
++static void q6dsp_clock_dev_release(void *data)
++{
++	struct device *dev = data;
++
++	dev_info(dev, "DBG_RPROC: q6dsp_clock_dev_release\n");
++}
++
+ int q6dsp_clock_dev_probe(struct platform_device *pdev)
+ {
+ 	struct q6dsp_cc *cc;
+@@ -179,7 +186,8 @@
+ 		return ret;
+ 
+ 	dev_set_drvdata(dev, cc);
++	dev_info(dev, "DBG_RPROC: q6dsp_clock_dev_probe done\n");
+ 
+-	return 0;
++	return devm_add_action_or_reset(dev, q6dsp_clock_dev_release, dev);
+ }
+ EXPORT_SYMBOL_GPL(q6dsp_clock_dev_probe);
