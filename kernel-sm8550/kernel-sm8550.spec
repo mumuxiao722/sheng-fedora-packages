@@ -11,7 +11,7 @@
 %global KERNEL_SUFFIX -dsi-apm-ready1
 
 Version:         %{KERNEL_RPMVER}
-Release:         21.%{DEVICE_NAME}%{?dist}
+Release:         22.%{DEVICE_NAME}%{?dist}
 ExclusiveArch:   aarch64
 Name:            kernel-%{PLATFORM_NAME}
 Summary:         Mainline Linux kernel for %{PLATFORM_NAME} devices (U-Boot boot)
@@ -49,9 +49,9 @@ Patch25:         0030-clk-qcom-park-dsi-rcgs-before-rate-change.patch
 Patch26:         0031-asoc-qcom-q6apm-wait-for-spf-before-registering.patch
 Patch27:         0032-input-nvt-ts-quiet-recovery-logs.patch
 Patch28:         0033-soc-qcom-apr-restore-service-lookup-on-rebind.patch
-Patch29:         0034-debug-remoteproc-stop-trace.patch
-Patch30:         0035-debug-asoc-unregister-trace.patch
-Patch31:         0036-asoc-wcd-mbhc-fix-deinit-deadlock.patch
+Patch29:         0036-asoc-wcd-mbhc-fix-deinit-deadlock.patch
+Patch30:         0037-pm-clk-resume-propagate-clock-errors.patch
+Patch31:         0038-soundwire-qcom-check-iface-clock-enable.patch
 
 BuildRequires:   bc bison dwarves diffutils elfutils-devel findutils git-core hmaccalc hostname make openssl-devel perl-interpreter rsync tar which flex bzip2 xz zstd python3 python3-devel python3-pyyaml rust rust-src bindgen rustfmt clippy opencsd-devel net-tools
 BuildRequires:   clang lld llvm ccache patch

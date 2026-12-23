@@ -1,10 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: mumuxiao722 <zy349931@163.com>
-Date: Wed, 23 Dec 2026 15:10:00 +0800
+Date: Wed, 23 Dec 2026 18:30:00 +0800
 Subject: [PATCH] ASoC: wcd-mbhc-v2: cancel plug detect work without the lock
 
-Temporary debug-only patch used to locate the ADSP recovery hang.
-Not for upstream submission.
+wcd_mbhc_deinit() holds mbhc->lock while calling
+cancel_work_sync(&mbhc->mbhc_plug_detect_work).  If the plug detect work is
+queued, its worker blocks on mbhc->lock while deinit waits for the worker,
+deadlocking the teardown.
+
+Use wcd_cancel_hs_detect_plug() for this work as well, which drops the
+lock around cancel_work_sync().
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
