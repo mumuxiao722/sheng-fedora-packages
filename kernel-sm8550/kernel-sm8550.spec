@@ -11,7 +11,7 @@
 %global KERNEL_SUFFIX -dsi-apm-ready1
 
 Version:         %{KERNEL_RPMVER}
-Release:         20.%{DEVICE_NAME}%{?dist}
+Release:         21.%{DEVICE_NAME}%{?dist}
 ExclusiveArch:   aarch64
 Name:            kernel-%{PLATFORM_NAME}
 Summary:         Mainline Linux kernel for %{PLATFORM_NAME} devices (U-Boot boot)
@@ -96,6 +96,10 @@ sed -i 's/^CONFIG_LOCALVERSION_AUTO=y/CONFIG_LOCALVERSION_AUTO=n/' .config
 
 # Append extra config, then normalize it with olddefconfig.
 cat %{SOURCE2} >> .config
+# QCOM_APR is tristate; keep the APR/GPR bus modular so q6apm/APR fixes can
+# be rebuilt and installed as modules without a full kernel RPM rebuild.
+sed -i '/^CONFIG_QCOM_APR=/d' .config
+echo 'CONFIG_QCOM_APR=m' >> .config
 
 %build
 LOCALVERSION_FULL=$(cat .lkv_suffix)
@@ -108,7 +112,7 @@ mkdir -p "$CCACHE_DIR"
 
 make ARCH=arm64 CC="ccache clang" LLVM=1 LOCALVERSION="${LOCALVERSION_FULL}" olddefconfig
 # Fail if dependency resolution drops the requested USB/IP configuration.
-for setting in CONFIG_USBIP_CORE=m CONFIG_USBIP_VHCI_HCD=m CONFIG_USBIP_VHCI_HC_PORTS=8 CONFIG_USBIP_VHCI_NR_HCS=1; do
+for setting in CONFIG_USBIP_CORE=m CONFIG_USBIP_VHCI_HCD=m CONFIG_USBIP_VHCI_HC_PORTS=8 CONFIG_USBIP_VHCI_NR_HCS=1 CONFIG_QCOM_APR=m; do
     grep -Fxq "$setting" .config || exit 1
 done
 
