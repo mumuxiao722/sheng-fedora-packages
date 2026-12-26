@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Sun, 27 Dec 2026 01:45:00 +0800
+Subject: [PATCH] ASoC: qcom: q6dsp-lpass-clocks: re-request prepared clocks before consumers
+
+On an active capture PDR with 0049 (stop the DSP before subdevices),
+the ADSP now stops and restarts cleanly, but the TX SoundWire controller
+(6d30000) cannot start its frame generator.  The active TX macro stayed
+runtime active across the DSP stop, so its q6prm clocks were still
+prepared in the CCF when SoundWire resumed: clk_prepare_enable() only
+bumped the prepare count and never re-sent the hardware clock request
+that the DSP dropped.  The PRM-probe restore also runs too early for a
+macro that remains runtime active across the restart; the subsequent
+consumer synchronization is only reached after APM confirms SPF is ready.
+
+Remember across a DSP restart that prepared clocks need re-application,
+and in q6dsp_clock_sync_consumers() release and re-request every still
+prepared clock after SPF is ready, before waking the SoundWire and macro
+consumers.  This keeps the hardware clock votes valid even when CCF's
+prepare count never reaches zero, without changing normal clock counts.
+
+This is a downstream recovery10 test fix, not yet upstream material.
+
+---
+diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+--- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
++++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+@@ -12,6 +12,7 @@
+ #include <linux/mutex.h>
+ #include <linux/cleanup.h>
+ #include <linux/slab.h>
++#include <linux/list.h>
+ #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+ #include <linux/soc/qcom/q6dsp-lpass-clocks.h>
+ #include "q6dsp-lpass-clocks.h"
+@@ -41,10 +42,15 @@
+ 	struct mutex lock;
+ 	struct q6dsp_clk *clks[Q6DSP_MAX_CLK_ID];
+ 	const struct q6dsp_clk_desc *desc;
++	struct list_head node;
++	/* The DSP dropped its votes since the last consumer synchronization */
++	bool dsp_restarted;
+ };
+ 
+ /* False while the DSP is down and consumers must not touch LPASS hardware */
+ static bool q6dsp_dsp_ready = true;
++static DEFINE_MUTEX(q6dsp_cc_list_lock);
++static LIST_HEAD(q6dsp_cc_list);
+ static BLOCKING_NOTIFIER_HEAD(q6dsp_clock_notifiers);
+ 
+ bool q6dsp_clock_dsp_is_ready(void)
+@@ -65,6 +71,78 @@
+ }
+ EXPORT_SYMBOL_GPL(q6dsp_clock_unregister_notifier);
+ 
++
++static int q6dsp_clk_request(struct q6dsp_cc *cc, struct q6dsp_clk *clk)
++{
++	if (clk->vote)
++		return cc->desc->lpass_vote_clk(clk->dev, clk->q6dsp_clk_id,
++						clk_hw_get_name(&clk->hw),
++						&clk->handle);
++
++	return cc->desc->lpass_set_clk(clk->dev, clk->q6dsp_clk_id, clk->attributes,
++				       Q6DSP_LPASS_CLK_ROOT_DEFAULT, clk->rate);
++}
++
++static void q6dsp_clk_release(struct q6dsp_cc *cc, struct q6dsp_clk *clk)
++{
++	if (clk->vote)
++		cc->desc->lpass_unvote_clk(clk->dev, clk->q6dsp_clk_id, clk->handle);
++	else
++		cc->desc->lpass_set_clk(clk->dev, clk->q6dsp_clk_id, clk->attributes,
++					Q6DSP_LPASS_CLK_ROOT_DEFAULT, 0);
++}
++
++static int q6dsp_cc_reapply_restored(struct q6dsp_cc *cc)
++{
++	int i, ret;
++
++	guard(mutex)(&cc->lock);
++
++	if (!cc->dsp_restarted)
++		return 0;
++
++	/*
++	 * A consumer may have kept a clock prepared through the DSP restart,
++	 * making the CCF prepare count stay above zero and hiding the lost
++	 * hardware vote from clk_prepare(). Re-send the current request for
++	 * every prepared clock now that APM has confirmed SPF is ready.
++	 */
++	for (i = 0; i < Q6DSP_MAX_CLK_ID; i++) {
++		struct q6dsp_clk *clk = cc->clks[i];
++
++		if (!clk || !clk->prepared)
++			continue;
++
++		q6dsp_clk_release(cc, clk);
++		ret = q6dsp_clk_request(cc, clk);
++		if (ret) {
++			dev_err(cc->dev, "Failed to reapply %s: %d\n",
++				clk_hw_get_name(&clk->hw), ret);
++			return ret;
++		}
++		clk->lost = false;
++	}
++
++	cc->dsp_restarted = false;
++	return 0;
++}
++
++static int q6dsp_clock_reapply_restored(void)
++{
++	struct q6dsp_cc *cc;
++	int ret;
++
++	guard(mutex)(&q6dsp_cc_list_lock);
++
++	list_for_each_entry(cc, &q6dsp_cc_list, node) {
++		ret = q6dsp_cc_reapply_restored(cc);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
+ /**
+  * q6dsp_clock_sync_consumers() - Resume registered consumers before card bind
+  *
+@@ -80,6 +158,19 @@
+ 	if (!q6dsp_clock_dsp_is_ready())
+ 		return -EBUSY;
+ 
++	/*
++	 * Restoring votes in the PRM probe is not enough for clocks whose
++	 * consumer stayed runtime active across the DSP stop: its CCF prepare
++	 * count never dropped to zero. Reapply those requests here, after SPF
++	 * answered, before resuming the SoundWire/macro consumers.
++	 */
++	ret = q6dsp_clock_reapply_restored();
++	if (ret)
++		return ret;
++
++	if (!q6dsp_clock_dsp_is_ready())
++		return -EBUSY;
++
+ 	ret = blocking_notifier_call_chain(&q6dsp_clock_notifiers,
+ 					 Q6DSP_CLOCKS_SYNC, NULL);
+ 	ret = notifier_to_errno(ret);
+@@ -90,24 +181,12 @@
+ }
+ EXPORT_SYMBOL_GPL(q6dsp_clock_sync_consumers);
+ 
+-static int q6dsp_clk_request(struct q6dsp_cc *cc, struct q6dsp_clk *clk)
++static void q6dsp_cc_unregister(void *data)
+ {
+-	if (clk->vote)
+-		return cc->desc->lpass_vote_clk(clk->dev, clk->q6dsp_clk_id,
+-						clk_hw_get_name(&clk->hw),
+-						&clk->handle);
+-
+-	return cc->desc->lpass_set_clk(clk->dev, clk->q6dsp_clk_id, clk->attributes,
+-				       Q6DSP_LPASS_CLK_ROOT_DEFAULT, clk->rate);
+-}
++	struct q6dsp_cc *cc = data;
+ 
+-static void q6dsp_clk_release(struct q6dsp_cc *cc, struct q6dsp_clk *clk)
+-{
+-	if (clk->vote)
+-		cc->desc->lpass_unvote_clk(clk->dev, clk->q6dsp_clk_id, clk->handle);
+-	else
+-		cc->desc->lpass_set_clk(clk->dev, clk->q6dsp_clk_id, clk->attributes,
+-					Q6DSP_LPASS_CLK_ROOT_DEFAULT, 0);
++	guard(mutex)(&q6dsp_cc_list_lock);
++	list_del_init(&cc->node);
+ }
+ 
+ static int clk_q6dsp_prepare(struct clk_hw *hw)
+@@ -216,6 +295,7 @@
+ 
+ 	cc->desc = desc;
+ 	cc->dev = dev;
++	INIT_LIST_HEAD(&cc->node);
+ 	q6dsp_clks = desc->clks;
+ 
+ 	/*
+@@ -257,7 +337,14 @@
+ 			return ret;
+ 	}
+ 
+-	return devm_of_clk_add_hw_provider(dev, q6dsp_of_clk_hw_get, cc);
++	ret = devm_of_clk_add_hw_provider(dev, q6dsp_of_clk_hw_get, cc);
++	if (ret)
++		return ret;
++
++	scoped_guard(mutex, &q6dsp_cc_list_lock)
++		list_add_tail(&cc->node, &q6dsp_cc_list);
++
++	return devm_add_action_or_reset(dev, q6dsp_cc_unregister, cc);
+ }
+ EXPORT_SYMBOL_GPL(q6dsp_clock_dev_probe);
+ 
+@@ -283,6 +370,7 @@
+ 	guard(mutex)(&cc->lock);
+ 
+ 	WRITE_ONCE(q6dsp_dsp_ready, false);
++	cc->dsp_restarted = true;
+ 	for (i = 0; i < Q6DSP_MAX_CLK_ID; i++) {
+ 		struct q6dsp_clk *clk = cc->clks[i];
+ 
