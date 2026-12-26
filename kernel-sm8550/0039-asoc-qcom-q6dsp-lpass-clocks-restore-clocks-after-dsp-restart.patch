@@ -3,29 +3,22 @@ From: mumuxiao722 <zy349931@163.com>
 Date: Wed, 23 Dec 2026 20:45:00 +0800
 Subject: [PATCH] ASoC: qcom: q6dsp-lpass-clocks: restore clocks after a DSP restart
 
-The audio DSP forgets all clock requests and votes when it stops.  A
-consumer that still holds a clock prepared across an ADSP restart then
-holds a clock the DSP no longer provides, and its later unprepare
-releases a request the DSP never saw.
+The audio DSP drops its LPASS clock requests when it stops, while
+consumers can still hold their clocks prepared. Track prepared and lost
+clocks so the PRM driver can restore outstanding requests, skip release
+of lost requests, and retry a partial restore without duplicating votes.
+Only publish DSP readiness after all tracked clocks are restored.
 
-Track which clocks are prepared and add q6dsp_clock_dsp_down() and
-q6dsp_clock_dsp_up() so the q6prm service driver can mark the prepared
-clocks as lost while the DSP is down and request them again once it is
-back.  dsp_up() requests clocks at their current rate, or votes for them
-again.  Unpreparing a lost clock skips the release because the DSP holds
-nothing for it.
+Serialize prepare/unprepare and restoration, and publish driver data
+before registering clocks. Provide a readiness query with a stub for
+configurations without QDSP6 common.
 
-Fold the prepare/unprepare ops of the rate and vote clocks into one pair
-so both kinds share the request/release helpers used by the restore path.
-A mutex serializes prepare/unprepare against dsp_down/up, and driver data
-is published before the clocks can be prepared.  Export the DSP readiness
-state so consumers with runtime PM callbacks can avoid touching LPASS
-hardware while the DSP is down.
+Add a blocking synchronization chain for registered clock consumers.
+After restoring clocks, APM uses it to resume consumers such as SoundWire
+before component registration can trigger card binding. Callbacks run
+outside clock/device locks; failures keep APM readiness work pending.
 
 Based on upstream work by Shawn Guo <shengchao.guo@oss.qualcomm.com>.
-
-Return restore errors without publishing DSP readiness. Keep successfully
-restored clocks tracked so a retry only requests the clocks still lost.
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
@@ -33,7 +26,7 @@ diff --git a/include/linux/soc/qcom/q6dsp-lpass-clocks.h b/include/linux/soc/qco
 new file mode 100644
 --- /dev/null
 +++ b/include/linux/soc/qcom/q6dsp-lpass-clocks.h
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,40 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _LINUX_SOC_QCOM_Q6DSP_LPASS_CLOCKS_H
 +#define _LINUX_SOC_QCOM_Q6DSP_LPASS_CLOCKS_H
@@ -41,12 +34,35 @@ new file mode 100644
 +#include <linux/kconfig.h>
 +#include <linux/types.h>
 +
++struct notifier_block;
++
++/* Blocking callbacks, after clocks are restored and before card binding. */
++#define Q6DSP_CLOCKS_SYNC 1
++
 +#if IS_ENABLED(CONFIG_SND_SOC_QDSP6_COMMON)
 +bool q6dsp_clock_dsp_is_ready(void);
++int q6dsp_clock_register_notifier(struct notifier_block *nb);
++int q6dsp_clock_unregister_notifier(struct notifier_block *nb);
++int q6dsp_clock_sync_consumers(void);
 +#else
 +static inline bool q6dsp_clock_dsp_is_ready(void)
 +{
 +	return true;
++}
++
++static inline int q6dsp_clock_register_notifier(struct notifier_block *nb)
++{
++	return 0;
++}
++
++static inline int q6dsp_clock_unregister_notifier(struct notifier_block *nb)
++{
++	return 0;
++}
++
++static inline int q6dsp_clock_sync_consumers(void)
++{
++	return 0;
 +}
 +#endif
 +
@@ -54,7 +70,11 @@ new file mode 100644
 diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 --- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 +++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
-@@ -8,8 +8,11 @@
+@@ -5,11 +5,15 @@
+ #include <linux/init.h>
+ #include <linux/clk-provider.h>
+ #include <linux/module.h>
++#include <linux/notifier.h>
  #include <linux/device.h>
  #include <linux/platform_device.h>
  #include <linux/of.h>
@@ -66,7 +86,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  #include "q6dsp-lpass-clocks.h"
  
  #define Q6DSP_MAX_CLK_ID			105
-@@ -22,6 +25,10 @@
+@@ -22,6 +26,10 @@
  	int attributes;
  	int rate;
  	uint32_t handle;
@@ -77,7 +97,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  	struct clk_hw hw;
  };
  
-@@ -29,17 +36,54 @@
+@@ -29,17 +37,92 @@
  
  struct q6dsp_cc {
  	struct device *dev;
@@ -89,12 +109,50 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  
 +/* False while the DSP is down and consumers must not touch LPASS hardware */
 +static bool q6dsp_dsp_ready = true;
++static BLOCKING_NOTIFIER_HEAD(q6dsp_clock_notifiers);
 +
 +bool q6dsp_clock_dsp_is_ready(void)
 +{
 +	return READ_ONCE(q6dsp_dsp_ready);
 +}
 +EXPORT_SYMBOL_GPL(q6dsp_clock_dsp_is_ready);
++
++int q6dsp_clock_register_notifier(struct notifier_block *nb)
++{
++	return blocking_notifier_chain_register(&q6dsp_clock_notifiers, nb);
++}
++EXPORT_SYMBOL_GPL(q6dsp_clock_register_notifier);
++
++int q6dsp_clock_unregister_notifier(struct notifier_block *nb)
++{
++	return blocking_notifier_chain_unregister(&q6dsp_clock_notifiers, nb);
++}
++EXPORT_SYMBOL_GPL(q6dsp_clock_unregister_notifier);
++
++/**
++ * q6dsp_clock_sync_consumers() - Resume registered consumers before card bind
++ *
++ * Called after clock restoration, with no clock or device locks held.
++ * Callbacks may sleep and prepare clocks. They must not modify this chain.
++ *
++ * Return: zero when the registered consumers are ready, or a negative error.
++ */
++int q6dsp_clock_sync_consumers(void)
++{
++	int ret;
++
++	if (!q6dsp_clock_dsp_is_ready())
++		return -EBUSY;
++
++	ret = blocking_notifier_call_chain(&q6dsp_clock_notifiers,
++					 Q6DSP_CLOCKS_SYNC, NULL);
++	ret = notifier_to_errno(ret);
++	if (ret)
++		return ret;
++
++	return q6dsp_clock_dsp_is_ready() ? 0 : -EBUSY;
++}
++EXPORT_SYMBOL_GPL(q6dsp_clock_sync_consumers);
 +
 +static int q6dsp_clk_request(struct q6dsp_cc *cc, struct q6dsp_clk *clk)
 +{
@@ -135,7 +193,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  }
  
  static void clk_q6dsp_unprepare(struct clk_hw *hw)
-@@ -47,8 +91,14 @@
+@@ -47,8 +130,14 @@
  	struct q6dsp_clk *clk = to_q6dsp_clk(hw);
  	struct q6dsp_cc *cc = dev_get_drvdata(clk->dev);
  
@@ -152,7 +210,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  }
  
  static int clk_q6dsp_set_rate(struct clk_hw *hw, unsigned long rate,
-@@ -83,26 +133,9 @@
+@@ -83,26 +172,9 @@
  	.recalc_rate	= clk_q6dsp_recalc_rate,
  };
  
@@ -181,7 +239,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  };
  
  
-@@ -145,6 +178,16 @@
+@@ -145,6 +217,16 @@
  	cc->desc = desc;
  	cc->dev = dev;
  	q6dsp_clks = desc->clks;
@@ -198,7 +256,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  
  	for (i = 0; i < desc->num_clks; i++) {
  		unsigned int id = q6dsp_clks[i].clk_id;
-@@ -160,12 +203,13 @@
+@@ -160,12 +242,13 @@
  		clk->dev = dev;
  		clk->q6dsp_clk_id = q6dsp_clks[i].q6dsp_clk_id;
  		clk->rate = q6dsp_clks[i].rate;
@@ -215,7 +273,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  
  		cc->clks[id] = clk;
  
-@@ -174,12 +218,83 @@
+@@ -174,12 +257,83 @@
  			return ret;
  	}
  

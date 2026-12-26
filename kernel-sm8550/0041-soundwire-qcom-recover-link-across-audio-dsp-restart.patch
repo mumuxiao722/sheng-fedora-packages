@@ -3,48 +3,30 @@ From: mumuxiao722 <zy349931@163.com>
 Date: Wed, 23 Dec 2026 21:00:00 +0800
 Subject: [PATCH] soundwire: qcom: recover the link across an audio DSP restart
 
-On Qualcomm LPASS the audio DSP owns the clock and vote controller that
-the SoundWire controllers depend on.  When the DSP is restarted the
-audio core loses its votes and the SoundWire controller register blocks
-are reset.  The controller devices are never unbound, so the next
-runtime resume runs the clock-stop exit path against a controller whose
-configuration is gone.  The frame generator never starts, commands fail
-and restore of the codec cache fails, leaving the sound card unable to
-instantiate.
+An ADSP restart drops LPASS clock votes and can reset SoundWire controller
+state while the controller and its peripherals remain bound. Recover the
+link when clock-stop exit or command FIFO draining fails, and restore
+retained peripheral enumeration after controller reinitialization.
 
-Reprogram the controller from scratch when the frame generator fails to
-start on resume, reusing the bring-up configuration of the clock-stop-
-incapable path, force retained peripherals back to the enumeration
-address and restart auto enumeration, and avoid the clock-stop path until
-the next fresh controller probe.  Wait for hardware enumeration and read
-the status table explicitly because qcom_swrm_init() clears pending
-enumeration interrupts after enabling auto enumeration.  Fall through to
-sdw_bus_exit_clk_stop() so the peripheral-side handshake still runs after
-recovery.
+Keep pending link reset separate from the peripheral clock-stop
+capability. Recovery must not permanently disable normal clock-stop
+entry and bypass its wake sequence on later DSP restarts. Preserve the
+peripheral exit handshake across failed rebuilds and propagate errors.
 
-Keep the interface clock prepared and skip register accesses in runtime
-suspend while the q6dsp clock controller reports the DSP down. Reprogram
-the controller on resume after its clocks are restored.
+Mask the level wake IRQ before queuing freezable work, and return only
+IRQ_HANDLED. Check DSP readiness before requesting parent runtime PM;
+retry failures with wake masked. Serialize IRQ enable state, start the
+IRQ disabled, and drain its thread and work before removing the bus.
 
-Also detect a stuck command FIFO on resume, reclaim a FIFO entry left by
-a bus clash after the wait expires, and flush the FIFO once before
-reporting overflow.
+Register a blocking clock-consumer callback so APM can wait for controller
+resume before registering components. This keeps a transient link error
+from reaching codec component probe and discarding the pending ASoC card
+rebind. Unregister the callback before controller teardown.
+
+Keep the QDSP6 readiness interface optional and disallow built-in users
+of a modular provider. Existing non-QDSP6 configurations use the stub.
 
 Based on upstream work by Ajay Kumar Nandam and Ravi Hothi.
-
-Treat the QDSP6 readiness interface as an optional dependency, with a
-ready stub when QDSP6 common is disabled. Disallow a built-in consumer
-of a modular provider. Refuse runtime resume while clocks are not ready.
-
-Mask the level wake IRQ before attempting runtime PM and handle it in
-freezable delayed work. Check DSP readiness before resuming the LPASS
-parent, retry failures at a bounded rate, and never return a negative
-errno as an IRQ result. Keep one balanced IRQ disable depth, including
-the retained-clock path, and re-enable wake only after normal suspend.
-Start the wake IRQ disabled and drain both the IRQ thread and retry work
-before removing the controller. Propagate link rebuild errors instead
-of reporting a successful resume with an unusable bus. Preserve the
-peripheral clock-stop exit handshake across failed rebuild attempts.
 
 Signed-off-by: mumuxiao722 <zy349931@163.com>
 ---
@@ -62,11 +44,12 @@ diff --git a/drivers/soundwire/Kconfig b/drivers/soundwire/Kconfig
 diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 --- a/drivers/soundwire/qcom.c
 +++ b/drivers/soundwire/qcom.c
-@@ -7,10 +7,12 @@
+@@ -7,10 +7,13 @@
  #include <linux/io.h>
  #include <linux/kernel.h>
  #include <linux/module.h>
 +#include <linux/mutex.h>
++#include <linux/notifier.h>
  #include <linux/debugfs.h>
  #include <linux/of.h>
  #include <linux/of_irq.h>
@@ -75,7 +58,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  #include <linux/regmap.h>
  #include <linux/reset.h>
  #include <linux/slab.h>
-@@ -18,9 +20,13 @@
+@@ -18,9 +21,13 @@
  #include <linux/slimbus.h>
  #include <linux/soundwire/sdw.h>
  #include <linux/soundwire/sdw_registers.h>
@@ -89,7 +72,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  
  #define SWRM_COMP_SW_RESET					0x008
  #define SWRM_COMP_STATUS					0x014
-@@ -203,6 +209,10 @@
+@@ -203,6 +210,10 @@
  	int irq;
  	unsigned int version;
  	int wake_irq;
@@ -100,16 +83,18 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	int num_din_ports;
  	int num_dout_ports;
  	int nports;
-@@ -221,6 +231,8 @@
+@@ -221,6 +232,10 @@
  	u32 slave_status;
  	u32 wr_fifo_depth;
  	bool clock_stop_not_supported;
 +	bool hclk_kept;
 +	bool clk_stop_pending;
++	bool link_needs_reset;
++	struct notifier_block dsp_nb;
  };
  
  struct qcom_swrm_data {
-@@ -425,7 +437,7 @@
+@@ -425,7 +440,7 @@
  	return 0;
  }
  
@@ -118,7 +103,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  {
  	u32 fifo_outstanding_cmds, value;
  	int fifo_retry_count = SWR_OVERFLOW_RETRY_COUNT;
-@@ -438,17 +450,33 @@
+@@ -438,17 +453,33 @@
  
  		/* Check for space in write fifo before writing */
  		if (fifo_outstanding_cmds < ctrl->wr_fifo_depth)
@@ -159,7 +144,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
-@@ -687,29 +715,79 @@
+@@ -687,29 +718,97 @@
  	return 0;
  }
  
@@ -240,6 +225,24 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	return IRQ_HANDLED;
 +}
 +
++static int qcom_swrm_sync_dsp(struct notifier_block *nb,
++			      unsigned long event, void *data)
++{
++	struct qcom_swrm_ctrl *ctrl = container_of(nb, struct qcom_swrm_ctrl, dsp_nb);
++	int ret;
++
++	if (event != Q6DSP_CLOCKS_SYNC)
++		return NOTIFY_DONE;
++
++	ret = pm_runtime_resume_and_get(ctrl->dev);
++	if (ret < 0)
++		return notifier_from_errno(ret);
++
++	pm_runtime_mark_last_busy(ctrl->dev);
++	pm_runtime_put_autosuspend(ctrl->dev);
++	return NOTIFY_OK;
++}
++
 +static void qcom_swrm_stop_wake(struct qcom_swrm_ctrl *ctrl)
 +{
 +	mutex_lock(&ctrl->wake_irq_lock);
@@ -254,7 +257,18 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static irqreturn_t qcom_swrm_irq_handler(int irq, void *dev_id)
-@@ -1614,6 +1692,8 @@
+@@ -870,8 +969,8 @@
+ 		usleep_range(500, 510);
+ 	} while (retry--);
+ 
+-	dev_err(ctrl->dev, "%s: link status not %s\n", __func__,
+-		comp_sts & SWRM_FRM_GEN_ENABLED ? "connected" : "disconnected");
++	dev_err_ratelimited(ctrl->dev, "frame generator did not start, status %#x\n",
++			    comp_sts);
+ 
+ 	return false;
+ }
+@@ -1614,6 +1713,8 @@
  	ctrl->dev = dev;
  	dev_set_drvdata(&pdev->dev, ctrl);
  	mutex_init(&ctrl->port_lock);
@@ -263,7 +277,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	init_completion(&ctrl->broadcast);
  	init_completion(&ctrl->enumeration);
  
-@@ -1660,7 +1740,8 @@
+@@ -1660,7 +1761,8 @@
  	if (ctrl->wake_irq > 0) {
  		ret = devm_request_threaded_irq(dev, ctrl->wake_irq, NULL,
  						qcom_swrm_wake_irq_handler,
@@ -273,10 +287,24 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  						"swr_wake_irq", ctrl);
  		if (ret) {
  			dev_err(dev, "Failed to request soundwire wake irq\n");
-@@ -1719,47 +1800,106 @@
+@@ -1693,6 +1795,12 @@
+ 		(ctrl->version >> 24) & 0xff, (ctrl->version >> 16) & 0xff,
+ 		ctrl->version & 0xffff);
+ 
++	/* The bus and DAIs are initialized before callbacks can reach them. */
++	ctrl->dsp_nb.notifier_call = qcom_swrm_sync_dsp;
++	ret = q6dsp_clock_register_notifier(&ctrl->dsp_nb);
++	if (ret)
++		goto err_master_add;
++
+ 	pm_runtime_set_autosuspend_delay(dev, 3000);
+ 	pm_runtime_use_autosuspend(dev);
+ 	pm_runtime_mark_last_busy(dev);
+@@ -1719,47 +1827,108 @@
  {
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(&pdev->dev);
  
++	q6dsp_clock_unregister_notifier(&ctrl->dsp_nb);
 +	qcom_swrm_stop_wake(ctrl);
  	sdw_bus_master_delete(&ctrl->bus);
  	clk_disable_unprepare(ctrl->hclk);
@@ -293,7 +321,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	int ret;
 +
 +	/* A failed reset must be retried from scratch on the next resume. */
-+	ctrl->clock_stop_not_supported = true;
++	ctrl->link_needs_reset = true;
 +	reinit_completion(&ctrl->enumeration);
 +	ret = ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
 +	if (ret)
@@ -347,6 +375,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
 +	}
 +
++	ctrl->link_needs_reset = false;
 +	return 0;
 +}
 +
@@ -370,7 +399,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +
 +	if (ctrl->hclk_kept) {
 +		ctrl->hclk_kept = false;
-+		ctrl->clock_stop_not_supported = true;
++		ctrl->link_needs_reset = true;
 +		/* Re-run the macro prepare operation after its hardware reset. */
 +		clk_disable_unprepare(ctrl->hclk);
  	}
@@ -407,22 +436,21 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1786,21 +1926,81 @@
+@@ -1786,21 +1955,80 @@
  				ctrl->intr_mask);
  
  		usleep_range(100, 105);
 -		if (!swrm_wait_for_frame_gen_enabled(ctrl))
 -			dev_err(ctrl->dev, "link failed to connect\n");
 -
-+		if (!swrm_wait_for_frame_gen_enabled(ctrl)) {
++		if (ctrl->link_needs_reset || !swrm_wait_for_frame_gen_enabled(ctrl)) {
 +			/*
 +			 * Exiting clock stop assumes the controller still holds
 +			 * its configuration. An ADSP restart can reset it, so
 +			 * reprogram the controller instead of leaving the link
 +			 * dead.
 +			 */
-+			dev_err(ctrl->dev,
-+				"link failed to connect, reinitialising\n");
++			dev_dbg(ctrl->dev, "reinitialising SoundWire link\n");
 +			ret = swrm_restart_link(ctrl);
 +			if (ret)
 +				goto err_clk;
@@ -465,7 +493,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	return 0;
 +
 +err_clk:
-+	ctrl->clock_stop_not_supported = true;
++	ctrl->link_needs_reset = true;
 +	clk_disable_unprepare(ctrl->hclk);
 +retry:
 +	qcom_swrm_retry_wake(ctrl);
@@ -493,7 +521,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  
  	swrm_wait_for_wr_fifo_done(ctrl);
  	if (!ctrl->clock_stop_not_supported) {
-@@ -1824,16 +2024,14 @@
+@@ -1824,16 +2052,14 @@
  			dev_err(dev, "bus clock stop failed %d", ret);
  			return ret;
  		}
