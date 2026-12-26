@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Sun, 27 Dec 2026 01:20:00 +0800
+Subject: [PATCH] remoteproc: qcom: q6v5-pas: stop DSP before subdevice teardown
+
+During recovery of a live DSP, rproc_stop() calls rproc_stop_subdevices()
+before qcom_pas_stop().  The glink subdevice removes rpmsg clients
+(APR/APM/audio card) while the ADSP may still be running active audio
+graphs.  Removing the sound card frees/unmaps PCM buffers that active
+capture or playback DSP requests still reference; this is observed as an
+arm-smmu context translation fault from the q6apmdai SID, and on active
+recording the ADSP then hits a watchdog during the subsequent restart and
+fails with "start timed out" (-110), leaving no sound card.
+
+Add a PAS subdevice stopped first (rproc_stop_subdevices walks the list in
+reverse) that requests the DSP stop before glink/APM teardown on crashed
+recovery.  qcom_pas_stop() still performs the shutdown and power-down; its
+qcom_q6v5_request_stop() becomes a no-op because the earlier request
+cleared q6v5->running.  Keep the existing sysmon graceful-stop path for
+non-crashed stops.
+
+This is a downstream recovery test fix for recovery10, not yet an upstream
+conclusion.
+
+---
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -118,6 +118,7 @@
+ 	struct qcom_rproc_subdev smd_subdev;
+ 	struct qcom_rproc_pdm pdm_subdev;
+ 	struct qcom_rproc_ssr ssr_subdev;
++	struct rproc_subdev early_stop_subdev;
+ 	struct qcom_sysmon *sysmon;
+ 	struct platform_device *bam_dmux;
+ 
+@@ -401,6 +402,29 @@
+ 	qcom_pas_pds_disable(pas, pas->proxy_pds, pas->proxy_pd_count);
+ }
+ 
++static void qcom_pas_early_stop(struct rproc_subdev *subdev, bool crashed)
++{
++	struct qcom_pas *pas = container_of(subdev, struct qcom_pas,
++					    early_stop_subdev);
++	int ret;
++
++	/* Keep the normal shutdown path through sysmon for graceful stops. */
++	if (!crashed)
++		return;
++
++	/*
++	 * Stop the DSP before rproc_stop_subdevices() tears down glink/rpmsg
++	 * clients.  A live DSP (for example after a logical crash trigger)
++	 * may still have active audio DMA requests; removing the sound card
++	 * frees and unmaps those PCM buffers and causes SMMU faults from the
++	 * q6apm DAI context.  The later qcom_q6v5_request_stop() in
++	 * qcom_pas_stop() becomes a no-op because running is already cleared.
++	 */
++	ret = qcom_q6v5_request_stop(&pas->q6v5, pas->sysmon);
++	if (ret == -ETIMEDOUT)
++		dev_err(pas->dev, "timed out on wait\n");
++}
++
+ static int qcom_pas_stop(struct rproc *rproc)
+ {
+ 	struct qcom_pas *pas = rproc->priv;
+@@ -924,6 +948,9 @@
+ 
+ 	qcom_add_ssr_subdev(rproc, &pas->ssr_subdev, desc->ssr_name);
+ 
++	pas->early_stop_subdev.stop = qcom_pas_early_stop;
++	rproc_add_subdev(rproc, &pas->early_stop_subdev);
++
+ 	pas->pas_ctx->use_tzmem = desc->needs_tzmem || rproc->has_iommu;
+ 	if (pas->dtb_pas_id)
+ 		pas->dtb_pas_ctx->use_tzmem = desc->needs_tzmem || rproc->has_iommu;
+@@ -942,6 +969,7 @@
+ 	return 0;
+ 
+ remove_ssr_sysmon:
++	rproc_remove_subdev(rproc, &pas->early_stop_subdev);
+ 	qcom_remove_ssr_subdev(rproc, &pas->ssr_subdev);
+ 	qcom_remove_sysmon_subdev(pas->sysmon);
+ deinit_remove_pdm_smd_glink:
+@@ -970,6 +998,7 @@
+ 
+ 	qcom_q6v5_deinit(&pas->q6v5);
+ 	qcom_pas_unassign_memory_region(pas);
++	rproc_remove_subdev(pas->rproc, &pas->early_stop_subdev);
+ 	qcom_remove_glink_subdev(pas->rproc, &pas->glink_subdev);
+ 	qcom_remove_sysmon_subdev(pas->sysmon);
+ 	qcom_remove_smd_subdev(pas->rproc, &pas->smd_subdev);

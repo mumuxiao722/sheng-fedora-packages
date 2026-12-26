@@ -62,6 +62,7 @@ Patch38:         0045-pinctrl-qcom-restore-lpass-pins-after-dsp-restart.patch
 Patch39:         0046-soc-qcom-drain-dynamic-gpr-ports-before-free.patch
 Patch40:         0047-pm-clk-preserve-enabled-clocks-on-resume-error.patch
 Patch41:         0048-debug-audio-teardown-boundaries.patch
+Patch42:         0049-remoteproc-qcom-pas-stop-before-subdevice-teardown.patch
 
 BuildRequires:   bc bison dwarves diffutils elfutils-devel findutils git-core hmaccalc hostname make openssl-devel perl-interpreter rsync tar which flex bzip2 xz zstd python3 python3-devel python3-pyyaml rust rust-src bindgen rustfmt clippy opencsd-devel net-tools
 BuildRequires:   clang lld llvm ccache patch
@@ -91,7 +92,7 @@ with the same layout as Fedora's kernel-devel.
 
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
-%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P21 -P22 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -P32 -P33 -P34 -P35 -P36 -P37 -P38 -P39 -P40 -P41 -p1 -F0
+%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P21 -P22 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -P32 -P33 -P34 -P35 -P36 -P37 -P38 -P39 -P40 -P41 -P42 -p1 -F0
 
 # Unpack the out-of-tree v4l2loopback source next to the kernel tree.  Fedora
 # keeps out-of-tree modules inside the kernel package (see
