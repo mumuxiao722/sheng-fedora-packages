@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Wed, 23 Dec 2026 21:00:00 +0800
+Subject: [PATCH] soundwire: qcom: recover the link across an audio DSP restart
+
+On Qualcomm LPASS the audio DSP owns the clock and vote controller that
+the SoundWire controllers depend on.  When the DSP is restarted the
+audio core loses its votes and the SoundWire controller register blocks
+are reset.  The controller devices are never unbound, so the next
+runtime resume runs the clock-stop exit path against a controller whose
+configuration is gone.  The frame generator never starts, commands fail
+and restore of the codec cache fails, leaving the sound card unable to
+instantiate.
+
+Reprogram the controller from scratch when the frame generator fails to
+start on resume, reusing the bring-up configuration of the clock-stop-
+incapable path, force retained peripherals back to the enumeration
+address and restart auto enumeration, and avoid the clock-stop path until
+the next fresh controller probe.  Wait for hardware enumeration and read
+the status table explicitly because qcom_swrm_init() clears pending
+enumeration interrupts after enabling auto enumeration.  Fall through to
+sdw_bus_exit_clk_stop() so the peripheral-side handshake still runs after
+recovery.
+
+Keep the interface clock prepared and skip register accesses in runtime
+suspend while the q6dsp clock controller reports the DSP down. Reprogram
+the controller on resume after its clocks are restored.
+
+Also detect a stuck command FIFO on resume, reclaim a FIFO entry left by
+a bus clash after the wait expires, and flush the FIFO once before
+reporting overflow.
+
+Based on upstream work by Ajay Kumar Nandam and Ravi Hothi.
+
+Treat the QDSP6 readiness interface as an optional dependency, with a
+ready stub when QDSP6 common is disabled. Disallow a built-in consumer
+of a modular provider. Refuse runtime resume while clocks are not ready.
+
+Signed-off-by: mumuxiao722 <zy349931@163.com>
+---
+diff --git a/drivers/soundwire/Kconfig b/drivers/soundwire/Kconfig
+--- a/drivers/soundwire/Kconfig
++++ b/drivers/soundwire/Kconfig
+@@ -49,6 +49,7 @@
+ 
+ config SOUNDWIRE_QCOM
+ 	tristate "Qualcomm SoundWire Master driver"
++	depends on SND_SOC_QDSP6_COMMON || !SND_SOC_QDSP6_COMMON
+ 	imply SLIMBUS
+ 	depends on SND_SOC
+ 	help
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -11,6 +11,7 @@
+ #include <linux/of.h>
+ #include <linux/of_irq.h>
+ #include <linux/pm_runtime.h>
++#include <linux/soc/qcom/q6dsp-lpass-clocks.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+ #include <linux/slab.h>
+@@ -221,6 +222,7 @@
+ 	u32 slave_status;
+ 	u32 wr_fifo_depth;
+ 	bool clock_stop_not_supported;
++	bool hclk_kept;
+ };
+ 
+ struct qcom_swrm_data {
+@@ -425,7 +427,7 @@
+ 	return 0;
+ }
+ 
+-static int swrm_wait_for_wr_fifo_avail(struct qcom_swrm_ctrl *ctrl)
++static bool swrm_wr_fifo_poll_avail(struct qcom_swrm_ctrl *ctrl)
+ {
+ 	u32 fifo_outstanding_cmds, value;
+ 	int fifo_retry_count = SWR_OVERFLOW_RETRY_COUNT;
+@@ -438,17 +440,33 @@
+ 
+ 		/* Check for space in write fifo before writing */
+ 		if (fifo_outstanding_cmds < ctrl->wr_fifo_depth)
+-			return 0;
++			return true;
+ 
+ 		usleep_range(500, 510);
+ 	} while (fifo_retry_count--);
+ 
+-	if (fifo_outstanding_cmds == ctrl->wr_fifo_depth) {
+-		dev_err_ratelimited(ctrl->dev, "%s err write overflow\n", __func__);
+-		return -EIO;
+-	}
+-
+-	return 0;
++	return false;
++}
++
++static int swrm_wait_for_wr_fifo_avail(struct qcom_swrm_ctrl *ctrl)
++{
++	if (swrm_wr_fifo_poll_avail(ctrl))
++		return 0;
++
++	/*
++	 * A bus clash can leave an aborted command in the write FIFO.
++	 * Flush it after the wait expires.
++	 */
++	dev_err_ratelimited(ctrl->dev, "%s write fifo stuck, flushing\n",
++			    __func__);
++	ctrl->reg_write(ctrl, SWRM_CMD_FIFO_CMD, SWRM_CMD_FIFO_FLUSH);
++
++	if (swrm_wr_fifo_poll_avail(ctrl))
++		return 0;
++
++	dev_err_ratelimited(ctrl->dev, "%s err write overflow\n", __func__);
++
++	return -EIO;
+ }
+ 
+ static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
+@@ -1723,12 +1741,96 @@
+ 	clk_disable_unprepare(ctrl->hclk);
+ }
+ 
++/*
++ * Program the controller from scratch and let the peripherals
++ * re-enumerate. Used both for a clock-stop-incapable peripheral's
++ * normal resume and to recover a controller whose registers were
++ * reset while suspended.
++ */
++static void swrm_restart_link(struct qcom_swrm_ctrl *ctrl)
++{
++	int ret;
++
++	reinit_completion(&ctrl->enumeration);
++	ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
++	usleep_range(100, 105);
++
++	qcom_swrm_init(ctrl);
++
++	usleep_range(100, 105);
++	if (!swrm_wait_for_frame_gen_enabled(ctrl))
++		dev_err(ctrl->dev, "link failed to connect\n");
++
++	/*
++	 * A peripheral that stayed attached across the DSP restart keeps its
++	 * old device number and does not emit a new attach event, while the
++	 * reset controller lost its attachment table.  Put it back at the
++	 * enumeration device number and restart auto enumeration.
++	 */
++	mutex_lock(&ctrl->bus.msg_lock);
++	ret = sdw_bwrite_no_pm_unlocked(&ctrl->bus, SDW_BROADCAST_DEV_NUM,
++					SDW_SCP_DEVNUMBER, 0);
++	mutex_unlock(&ctrl->bus.msg_lock);
++	if (ret)
++		dev_warn(ctrl->dev, "peripheral devnum broadcast failed: %d\n",
++			 ret);
++	usleep_range(5000, 5010);
++
++	/* Restart auto enumeration now that peripherals are at address 0. */
++	ctrl->reg_write(ctrl, SWRM_ENUMERATOR_CFG_ADDR, 0);
++	usleep_range(1000, 1005);
++	ctrl->reg_write(ctrl, SWRM_ENUMERATOR_CFG_ADDR, 1);
++
++	/* Wait for hardware auto-enumeration to populate the status table. */
++	wait_for_completion_timeout(&ctrl->enumeration,
++				    msecs_to_jiffies(TIMEOUT_MS));
++
++	/*
++	 * qcom_swrm_init() clears pending interrupts after enabling auto
++	 * enumeration.  On an already-running bus enumeration can complete
++	 * before that clear, so no NEW_SLAVE_ATTACHED interrupt is delivered
++	 * and the hardware status table would remain unread.  Read it here
++	 * and update the bus core explicitly.
++	 */
++	qcom_swrm_get_device_status(ctrl);
++	if (ctrl->slave_status) {
++		qcom_swrm_enumerate(&ctrl->bus);
++		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
++	}
++
++	/*
++	 * Do not use the clock-stop path for a controller that just went
++	 * through a reset recovery; the next resume will reinitialise it.
++	 */
++	ctrl->clock_stop_not_supported = true;
++}
++
+ static int __maybe_unused swrm_runtime_resume(struct device *dev)
+ {
+ 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+ 	bool wake_irq_disabled = false;
+ 	int ret;
+ 
++	if (!q6dsp_clock_dsp_is_ready())
++		return -EBUSY;
++
++	if (ctrl->hclk_kept) {
++		ctrl->hclk_kept = false;
++		/*
++		 * The iface clock stayed prepared across the DSP reset, but its
++		 * LPASS macro hardware state was lost.  Toggle it so the macro
++		 * driver re-enables the SoundWire clock gate and refreshes its
++		 * parent clocks before reprogramming the controller.
++		 */
++		clk_disable_unprepare(ctrl->hclk);
++		ret = clk_prepare_enable(ctrl->hclk);
++		if (ret) {
++			dev_err(ctrl->dev, "failed to enable iface clock: %d\n", ret);
++			return ret;
++		}
++		swrm_restart_link(ctrl);
++		return 0;
++	}
+ 	if (ctrl->wake_irq > 0) {
+ 		if (!irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq))) {
+ 			disable_irq_nosync(ctrl->wake_irq);
+@@ -1745,21 +1847,7 @@
+ 	}
+ 
+ 	if (ctrl->clock_stop_not_supported) {
+-		reinit_completion(&ctrl->enumeration);
+-		ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
+-		usleep_range(100, 105);
+-
+-		qcom_swrm_init(ctrl);
+-
+-		usleep_range(100, 105);
+-		if (!swrm_wait_for_frame_gen_enabled(ctrl))
+-			dev_err(ctrl->dev, "link failed to connect\n");
+-
+-		/* wait for hw enumeration to complete */
+-		wait_for_completion_timeout(&ctrl->enumeration,
+-					    msecs_to_jiffies(TIMEOUT_MS));
+-		qcom_swrm_get_device_status(ctrl);
+-		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
++		swrm_restart_link(ctrl);
+ 	} else {
+ 		reset_control_reset(ctrl->audio_cgcr);
+ 
+@@ -1786,8 +1874,39 @@
+ 				ctrl->intr_mask);
+ 
+ 		usleep_range(100, 105);
+-		if (!swrm_wait_for_frame_gen_enabled(ctrl))
+-			dev_err(ctrl->dev, "link failed to connect\n");
++		if (!swrm_wait_for_frame_gen_enabled(ctrl)) {
++			/*
++			 * Exiting clock stop assumes the controller still holds
++			 * its configuration. An ADSP restart can reset it, so
++			 * reprogram the controller instead of leaving the link
++			 * dead.
++			 */
++			dev_err(ctrl->dev,
++				"link failed to connect, reinitialising\n");
++			swrm_restart_link(ctrl);
++			/*
++			 * Continue to sdw_bus_exit_clk_stop() below:
++			 * reinitialising the controller does not run the
++			 * peripheral-side clock-stop-exit handshake that every
++			 * attached peripheral still needs after a real clock-stop
++			 * entry.
++			 */
++		}
++
++		/*
++		 * Exiting clock stop does not reset the command FIFO. A command
++		 * left outstanding when the DSP went down keeps its slot, nothing
++		 * else drains it, and once it fills up the link is dead even
++		 * though the frame generator is running.
++		 */
++		if (!swrm_wait_for_wr_fifo_done(ctrl)) {
++			dev_err(ctrl->dev, "command fifo stuck, reinitialising\n");
++			swrm_restart_link(ctrl);
++			/*
++			 * Same reason as above: reinitialising the controller
++			 * doesn't run that handshake either.
++			 */
++		}
+ 
+ 		ret = sdw_bus_exit_clk_stop(&ctrl->bus);
+ 		if (ret < 0)
+@@ -1801,6 +1920,18 @@
+ {
+ 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+ 	int ret;
++
++	/*
++	 * The DSP is being restarted and LPASS clocks are marked lost.
++	 * Accessing the controller or its iface clock now can touch LPASS
++	 * registers without clocks and hang the interconnect.  Keep the
++	 * iface clock enabled and reprogram the controller on resume once
++	 * the DSP and its clocks are back.
++	 */
++	if (!q6dsp_clock_dsp_is_ready()) {
++		ctrl->hclk_kept = true;
++		return 0;
++	}
+ 
+ 	swrm_wait_for_wr_fifo_done(ctrl);
+ 	if (!ctrl->clock_stop_not_supported) {

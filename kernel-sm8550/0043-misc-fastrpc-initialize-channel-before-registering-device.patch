@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Wed, 23 Dec 2026 21:50:00 +0800
+Subject: [PATCH] misc: fastrpc: initialize channel before registering devices
+
+fastrpc_rpmsg_probe() calls fastrpc_device_register(), which publishes
+the misc device with misc_register() before initializing the channel
+context refcount, lock, IDR and lists, and before populating the compute
+context children.  Userspace such as adsprpcd can open the new device
+immediately, racing with probe: kref_get() sees a zero refcount and
+later accesses use freed or uninitialized state.
+
+Initialize and publish the channel context and populate its children
+before registering the misc devices.  Unwind children on registration
+failure and clear the device driver data on failure.
+
+Keep opens disabled until every misc device has registered successfully,
+so failure after publishing the first node cannot leave an open file
+referencing a freed channel. Early opens return -ENODEV and may be
+retried after probe. Depopulate partially created children on failure
+and release the initialized context through its reference count.
+
+Signed-off-by: mumuxiao722 <zy349931@163.com>
+---
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -310,6 +310,8 @@
+ 	struct idr ctx_idr;
+ 	struct list_head users;
+ 	struct kref refcount;
++	/* Protected by lock; opens are allowed only after all registrations. */
++	bool devices_ready;
+ 	/* Flag if dsp attributes are cached */
+ 	bool valid_attributes;
+ 	/* Flag if audio PD init mem was allocated */
+@@ -1755,8 +1757,16 @@
+ 	if (!fl)
+ 		return -ENOMEM;
+ 
++	/* A second misc registration can still fail while this node is live. */
++	spin_lock_irqsave(&cctx->lock, flags);
++	if (!cctx->devices_ready) {
++		spin_unlock_irqrestore(&cctx->lock, flags);
++		kfree(fl);
++		return -ENODEV;
++	}
+ 	/* Released in fastrpc_device_release() */
+ 	fastrpc_channel_ctx_get(cctx);
++	spin_unlock_irqrestore(&cctx->lock, flags);
+ 
+ 	filp->private_data = fl;
+ 	spin_lock_init(&fl->lock);
+@@ -2551,6 +2561,7 @@
+ 	bool secure_dsp;
+ 	unsigned int vmids[FASTRPC_MAX_VMIDS];
+ 	const struct fastrpc_soc_data *soc_data;
++	unsigned long flags;
+ 
+ 	soc_data = device_get_match_data(rdev);
+ 
+@@ -2599,36 +2610,14 @@
+ 	data->poll_mode_supported = soc_data->poll_mode_supported ||
+ 		of_machine_get_match(fastrpc_poll_supported_machines);
+ 
+-	switch (domain_id) {
+-	case ADSP_DOMAIN_ID:
+-	case MDSP_DOMAIN_ID:
+-	case SDSP_DOMAIN_ID:
+-		/* Unsigned PD offloading is only supported on CDSP and GDSP */
+-		data->unsigned_support = false;
+-		err = fastrpc_device_register(rdev, data, secure_dsp, domain);
+-		if (err)
+-			goto err_free_data;
+-		break;
+-	case CDSP_DOMAIN_ID:
+-	case GDSP_DOMAIN_ID:
+-		data->unsigned_support = true;
+-		/* Create both device nodes so that we can allow both Signed and Unsigned PD */
+-		err = fastrpc_device_register(rdev, data, true, domain);
+-		if (err)
+-			goto err_free_data;
+-
+-		err = fastrpc_device_register(rdev, data, false, domain);
+-		if (err)
+-			goto err_deregister_fdev;
+-		break;
+-	default:
+-		err = -EINVAL;
+-		goto err_free_data;
+-	}
+-
++	/*
++	 * misc_register() publishes the character device immediately, so
++	 * userspace can open it before probe finishes.  Initialize and publish
++	 * the channel context and its session children before registering any
++	 * device, so opens cannot race with probe or see zeroed state.
++	 */
+ 	kref_init(&data->refcount);
+ 	atomic_set(&data->ctx_seq, 0);
+-
+ 	rdev->dma_mask = &data->dma_mask;
+ 	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
+ 	INIT_LIST_HEAD(&data->users);
+@@ -2641,7 +2630,38 @@
+ 
+ 	err = of_platform_populate(rdev->of_node, NULL, NULL, rdev);
+ 	if (err)
+-		goto err_deregister_fdev;
++		goto err_depopulate;
++
++	switch (domain_id) {
++	case ADSP_DOMAIN_ID:
++	case MDSP_DOMAIN_ID:
++	case SDSP_DOMAIN_ID:
++		/* Unsigned PD offloading is only supported on CDSP and GDSP */
++		data->unsigned_support = false;
++		err = fastrpc_device_register(rdev, data, secure_dsp, domain);
++		if (err)
++			goto err_depopulate;
++		break;
++	case CDSP_DOMAIN_ID:
++	case GDSP_DOMAIN_ID:
++		data->unsigned_support = true;
++		/* Create both device nodes so that we can allow both Signed and Unsigned PD */
++		err = fastrpc_device_register(rdev, data, true, domain);
++		if (err)
++			goto err_depopulate;
++
++		err = fastrpc_device_register(rdev, data, false, domain);
++		if (err)
++			goto err_deregister_fdev;
++		break;
++	default:
++		err = -EINVAL;
++		goto err_depopulate;
++	}
++
++	spin_lock_irqsave(&data->lock, flags);
++	data->devices_ready = true;
++	spin_unlock_irqrestore(&data->lock, flags);
+ 
+ 	return 0;
+ 
+@@ -2651,6 +2671,12 @@
+ 	if (data->secure_fdevice)
+ 		misc_deregister(&data->secure_fdevice->miscdev);
+ 
++err_depopulate:
++	of_platform_depopulate(&rpdev->dev);
++	dev_set_drvdata(&rpdev->dev, NULL);
++	fastrpc_channel_ctx_put(data);
++	return err;
++
+ err_free_data:
+ 	kfree(data);
+ 	return err;
+@@ -2677,6 +2703,7 @@
+ 
+ 	/* No invocations past this point */
+ 	spin_lock_irqsave(&cctx->lock, flags);
++	cctx->devices_ready = false;
+ 	cctx->rpdev = NULL;
+ 	list_for_each_entry(user, &cctx->users, user)
+ 		fastrpc_notify_users(user);
