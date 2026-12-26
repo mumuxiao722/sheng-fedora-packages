@@ -5,12 +5,18 @@ Subject: [PATCH] soundwire: qcom: recover the link across an audio DSP restart
 
 TEMPORARY LOCAL DIAGNOSTIC, NOT FOR UPSTREAM SUBMISSION.
 
-Keep recovery5 behavior and add a disabled-by-default stop_state_debug
-module parameter. With it enabled, log selected status/configuration
-registers and software state around reset, enumeration and clock stop.
-Do not read FIFO data or issue extra peripheral bus commands. All trace
-sites hold hclk in runtime PM callbacks. Remove this instrumentation once
-the failure has been localized; it is not a functional recovery fix.
+Keep the disabled-by-default stop_state_debug instrumentation for local
+recovery diagnosis. Reject restart success when a previously numbered
+peripheral is still absent or reports an invalid hardware status. Leave
+link_needs_reset set and propagate the failure through runtime resume to
+the existing DSP readiness retry. A declared but never-enumerated device
+is not required to appear. An empty physical bus must not be treated as
+recovered merely because software still remembers attached peripherals.
+
+This check contains a false-success path; it does not restore pins by
+itself. Recovery7 also includes 0045 to restore the lost LPASS pin state
+confirmed by the recovery6 hardware capture. Keep both test candidates
+downstream until their combined PDR recovery has been validated.
 
 An ADSP restart drops LPASS clock votes and can reset SoundWire controller
 state while the controller and its peripherals remain bound. Recover the
@@ -793,7 +799,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	sdw_bus_master_delete(&ctrl->bus);
  err_clk:
  	clk_disable_unprepare(ctrl->hclk);
-@@ -1719,47 +2039,116 @@
+@@ -1719,47 +2039,156 @@
  {
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(&pdev->dev);
  
@@ -804,6 +810,42 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	clk_disable_unprepare(ctrl->hclk);
  }
  
++/* An enumeration completion alone does not prove the old peripherals returned. */
++static int qcom_swrm_check_peripherals(struct qcom_swrm_ctrl *ctrl)
++{
++	struct sdw_slave *slave;
++	u32 val, status;
++	unsigned int dev_num = 0;
++	int ret;
++
++	ret = ctrl->reg_read(ctrl, SWRM_MCP_SLV_STATUS, &val);
++	if (ret)
++		return ret;
++
++	mutex_lock(&ctrl->bus.bus_lock);
++	list_for_each_entry(slave, &ctrl->bus.slaves, node) {
++		dev_num = READ_ONCE(slave->dev_num);
++		/* Firmware descriptions of never-enumerated devices are not evidence. */
++		if (!dev_num)
++			continue;
++
++		status = (val >> (dev_num * SWRM_MCP_SLV_STATUS_SZ)) &
++			 SWRM_MCP_SLV_STATUS_MASK;
++		if (status != SDW_SLAVE_ATTACHED && status != SDW_SLAVE_ALERT) {
++			ret = -ENODEV;
++			break;
++		}
++	}
++	mutex_unlock(&ctrl->bus.bus_lock);
++
++	if (ret)
++		dev_err_ratelimited(ctrl->dev,
++				    "peripheral %u missing after link reset, status %#x\n",
++				    dev_num, val);
++
++	return ret;
++}
++
 +/*
 + * Program the controller from scratch and let the peripherals
 + * re-enumerate. Used both for a clock-stop-incapable peripheral's
@@ -873,6 +915,10 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
 +	}
 +
 +	qcom_swrm_trace_stop_state(ctrl, "after-enumeration");
++	ret = qcom_swrm_check_peripherals(ctrl);
++	if (ret)
++		return ret;
++
 +	ctrl->link_needs_reset = false;
 +	return 0;
 +}
@@ -939,7 +985,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1777,6 +2166,7 @@
+@@ -1777,6 +2206,7 @@
  		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CLEAR],
  			SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET);
  
@@ -947,7 +993,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  		ctrl->intr_mask |= SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
  		if (ctrl->version < SWRM_VERSION_2_0_0)
  			ctrl->reg_write(ctrl,
-@@ -1785,16 +2175,68 @@
+@@ -1785,16 +2215,68 @@
  		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CPU_EN],
  				ctrl->intr_mask);
  
@@ -1022,7 +1068,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static int __maybe_unused swrm_runtime_suspend(struct device *dev)
-@@ -1802,9 +2244,29 @@
+@@ -1802,9 +2284,29 @@
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
  	int ret;
  
@@ -1053,7 +1099,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  		ctrl->intr_mask &= ~SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
  		if (ctrl->version < SWRM_VERSION_2_0_0)
  			ctrl->reg_write(ctrl,
-@@ -1812,30 +2274,52 @@
+@@ -1812,30 +2314,52 @@
  					ctrl->intr_mask);
  		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CPU_EN],
  				ctrl->intr_mask);

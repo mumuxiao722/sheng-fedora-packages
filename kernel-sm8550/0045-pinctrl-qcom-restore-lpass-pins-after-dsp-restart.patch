@@ -1,0 +1,407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Sat, 26 Dec 2026 18:00:00 +0800
+Subject: [PATCH] pinctrl: qcom: restore SM8550 LPASS pins after DSP restart
+
+Local recovery7 test candidate; depends on the downstream Q6DSP clock
+consumer synchronization interface in 0039. Not ready for upstream.
+
+On Sheng, the RX/TX SoundWire pins retain their software owners across
+an ADSP restart, but their hardware mux and bias return to GPIO input
+with pull-down. Reinitializing the SoundWire controllers cannot repair
+those pins. The recovery6 before/after capture confirms this on pins
+0 through 5 and 14 while the hardware peripheral table stays empty.
+
+Cache the desired configuration, output latch and explicitly programmed
+slew fields. Restore only cached masks, leaving unrelated shared slew
+fields alone. Prime outputs before enabling them, including an output
+that set_mux preserves without writing its latch. Verify each restored
+field by reading it back and propagate failures.
+
+Opt SM8550 into a runtime-resume wrapper that enables PM clocks before
+restoring pins. Register a priority-one clock-consumer callback so pins
+are also checked when the provider stayed active, before the existing
+priority-zero SoundWire callback and before APM binds the sound card.
+An independent SoundWire wake worker may run before that chain; 0041
+rejects an absent previously numbered peripheral and retries.
+
+Use a managed mutex acquired before managed runtime PM, unregister and
+drain the notifier before removal, and keep the lock alive through PM
+cleanup on probe failure. Other SoC variants do not opt into restoration.
+The optional Kconfig dependency prevents a built-in common pin driver
+from referring to a modular QDSP6 common implementation.
+
+Related upstream work and review: Shawn Guo's LPASS pin restore series
+https://lkml.iu.edu/2612.1/17529.html
+https://lkml.iu.edu/2612.2/13270.html
+The local implementation uses the downstream clock synchronization chain
+rather than adding an independent SSR notifier. No hardware pass claimed.
+
+---
+diff --git a/drivers/pinctrl/qcom/Kconfig b/drivers/pinctrl/qcom/Kconfig
+--- a/drivers/pinctrl/qcom/Kconfig
++++ b/drivers/pinctrl/qcom/Kconfig
+@@ -51,6 +51,7 @@
+ 
+ config PINCTRL_LPASS_LPI
+ 	tristate "Qualcomm LPASS LPI pin controller driver"
++	depends on SND_SOC_QDSP6_COMMON || !SND_SOC_QDSP6_COMMON
+ 	select PINMUX
+ 	select PINCONF
+ 	select GENERIC_PINCONF
+diff --git a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
+--- a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
++++ b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
+@@ -8,6 +8,8 @@
+ #include <linux/clk.h>
+ #include <linux/gpio/driver.h>
+ #include <linux/module.h>
++#include <linux/notifier.h>
++#include <linux/soc/qcom/q6dsp-lpass-clocks.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/seq_file.h>
+@@ -25,6 +27,13 @@
+ 
+ #define MAX_NR_GPIO		32
+ #define GPIO_FUNC		0
++#define LPI_GPIO_CFG_MASK	(LPI_GPIO_PULL_MASK | LPI_GPIO_FUNCTION_MASK | \
++				 LPI_GPIO_OUT_STRENGTH_MASK | LPI_GPIO_OE_MASK)
++
++struct lpi_reg_cache {
++	u32 value;
++	u32 mask;
++};
+ 
+ struct lpi_pinctrl {
+ 	struct device *dev;
+@@ -36,6 +45,11 @@
+ 	/* Protects from concurrent register updates */
+ 	struct mutex lock;
+ 	DECLARE_BITMAP(ever_gpio, MAX_NR_GPIO);
++	/* Desired state, populated only for registers programmed by this driver. */
++	struct lpi_reg_cache cfg[MAX_NR_GPIO];
++	struct lpi_reg_cache output[MAX_NR_GPIO];
++	struct lpi_reg_cache slew[2];
++	struct notifier_block dsp_nb;
+ 	const struct lpi_pinctrl_variant_data *data;
+ };
+ 
+@@ -58,11 +72,165 @@
+ 	*val = ioread32(lpi_gpio_reg(state, pin, addr));
+ }
+ 
++static void lpi_cache_update(struct lpi_reg_cache *cache, u32 value, u32 mask)
++{
++	cache->value = (cache->value & ~mask) | (value & mask);
++	cache->mask |= mask;
++}
++
+ static void lpi_gpio_write_reg(struct lpi_pinctrl *state,
+ 			       unsigned int pin, unsigned int addr,
+ 			       unsigned int val)
+ {
++	u32 output;
++
++	if (state->data->flags & LPI_FLAG_SAVE_RESTORE) {
++		lockdep_assert_held(&state->lock);
++		if (addr == LPI_GPIO_CFG_REG) {
++			/* Preserve an existing output even if set_mux left it alone. */
++			if ((val & LPI_GPIO_OE_MASK) && !state->output[pin].mask) {
++				lpi_gpio_read_reg(state, pin, LPI_GPIO_VALUE_REG, &output);
++				lpi_cache_update(&state->output[pin], output,
++						 LPI_GPIO_VALUE_OUT_MASK);
++			}
++			lpi_cache_update(&state->cfg[pin], val, LPI_GPIO_CFG_MASK);
++		} else if (addr == LPI_GPIO_VALUE_REG) {
++			lpi_cache_update(&state->output[pin], val, LPI_GPIO_VALUE_OUT_MASK);
++		}
++	}
++
+ 	iowrite32(val, lpi_gpio_reg(state, pin, addr));
++}
++
++static int lpi_restore_reg(void __iomem *reg, const struct lpi_reg_cache *cache,
++			   bool *changed)
++{
++	u32 val;
++
++	if (!cache->mask)
++		return 0;
++
++	val = ioread32(reg);
++	if ((val & cache->mask) == cache->value)
++		return 0;
++
++	iowrite32((val & ~cache->mask) | cache->value, reg);
++	*changed = true;
++	if ((ioread32(reg) & cache->mask) != cache->value)
++		return -EIO;
++
++	return 0;
++}
++
++/* Called with runtime PM clocks held, including the already-active case. */
++static int lpi_restore_context(struct lpi_pinctrl *pctrl)
++{
++	bool changed = false;
++	int pin, ret;
++
++	guard(mutex)(&pctrl->lock);
++	if (!q6dsp_clock_dsp_is_ready())
++		return -EBUSY;
++
++	/* Prime all output latches before any output-enable bit is restored. */
++	for (pin = 0; pin < pctrl->data->npins; pin++) {
++		ret = lpi_restore_reg(lpi_gpio_reg(pctrl, pin, LPI_GPIO_VALUE_REG),
++				      &pctrl->output[pin], &changed);
++		if (ret)
++			goto failed;
++	}
++
++	if (!(pctrl->data->flags & LPI_FLAG_SLEW_RATE_SAME_REG)) {
++		ret = lpi_restore_reg(pctrl->slew_base + LPI_SLEW_RATE_CTL_REG,
++				      &pctrl->slew[0], &changed);
++		if (ret)
++			goto failed;
++		ret = lpi_restore_reg(pctrl->slew_base + LPI_SPARE_1_REG,
++				      &pctrl->slew[1], &changed);
++		if (ret)
++			goto failed;
++	}
++
++	for (pin = 0; pin < pctrl->data->npins; pin++) {
++		ret = lpi_restore_reg(lpi_gpio_reg(pctrl, pin, LPI_GPIO_CFG_REG),
++				      &pctrl->cfg[pin], &changed);
++		if (ret)
++			goto failed;
++	}
++
++	if (!q6dsp_clock_dsp_is_ready())
++		return -EBUSY;
++	if (changed)
++		dev_info_ratelimited(pctrl->dev, "restored LPASS pin configuration\n");
++
++	return 0;
++
++failed:
++	dev_err_ratelimited(pctrl->dev, "LPASS pin restore readback failed\n");
++	return ret;
++}
++
++int lpi_pinctrl_runtime_resume(struct device *dev)
++{
++	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
++	int ret;
++
++	ret = pm_clk_resume(dev);
++	if (ret)
++		return ret;
++
++	ret = lpi_restore_context(pctrl);
++	if (ret)
++		pm_clk_suspend(dev);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(lpi_pinctrl_runtime_resume);
++
++static int lpi_pinctrl_get(struct lpi_pinctrl *pctrl)
++{
++	int ret;
++
++	ret = pm_runtime_resume_and_get(pctrl->dev);
++	if (ret < 0)
++		return ret;
++
++	/* Also restore an active provider before a pin operation reads or updates it. */
++	if (pctrl->data->flags & LPI_FLAG_SAVE_RESTORE) {
++		ret = lpi_restore_context(pctrl);
++		if (ret) {
++			pm_runtime_mark_last_busy(pctrl->dev);
++			pm_runtime_put_autosuspend(pctrl->dev);
++			return ret;
++		}
++	}
++
++	return 0;
++}
++
++static int lpi_pinctrl_sync_dsp(struct notifier_block *nb,
++				unsigned long event, void *data)
++{
++	struct lpi_pinctrl *pctrl = container_of(nb, struct lpi_pinctrl, dsp_nb);
++	int ret;
++
++	if (event != Q6DSP_CLOCKS_SYNC)
++		return NOTIFY_DONE;
++
++	ret = lpi_pinctrl_get(pctrl);
++	if (ret < 0)
++		return notifier_from_errno(ret);
++
++	pm_runtime_mark_last_busy(pctrl->dev);
++	pm_runtime_put_autosuspend(pctrl->dev);
++	return notifier_from_errno(ret);
++}
++
++static void lpi_pinctrl_unregister_notifier(void *data)
++{
++	struct lpi_pinctrl *pctrl = data;
++
++	q6dsp_clock_unregister_notifier(&pctrl->dsp_nb);
+ }
+ 
+ static int lpi_gpio_read(struct lpi_pinctrl *state, unsigned int pin,
+@@ -70,7 +238,7 @@
+ {
+ 	int ret;
+ 
+-	ret = pm_runtime_resume_and_get(state->dev);
++	ret = lpi_pinctrl_get(state);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -131,7 +299,7 @@
+ 	if (WARN_ON(i == g->nfuncs))
+ 		return -EINVAL;
+ 
+-	ret = pm_runtime_resume_and_get(pctrl->dev);
++	ret = lpi_pinctrl_get(pctrl);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -242,13 +410,13 @@
+ 		return 0;
+ 
+ 	if (pctrl->data->flags & LPI_FLAG_SLEW_RATE_SAME_REG)
+-		reg = pctrl->tlmm_base + LPI_TLMM_REG_OFFSET * group + LPI_GPIO_CFG_REG;
++		reg = lpi_gpio_reg(pctrl, g->pin, LPI_GPIO_CFG_REG);
+ 	else if (g->slew_base_spare_1)
+ 		reg = pctrl->slew_base + LPI_SPARE_1_REG;
+ 	else
+ 		reg = pctrl->slew_base + LPI_SLEW_RATE_CTL_REG;
+ 
+-	ret = pm_runtime_resume_and_get(pctrl->dev);
++	ret = lpi_pinctrl_get(pctrl);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -258,6 +426,14 @@
+ 	sval &= ~(LPI_SLEW_RATE_MASK << slew_offset);
+ 	sval |= slew << slew_offset;
+ 	iowrite32(sval, reg);
++	if (pctrl->data->flags & LPI_FLAG_SAVE_RESTORE) {
++		if (pctrl->data->flags & LPI_FLAG_SLEW_RATE_SAME_REG)
++			lpi_cache_update(&pctrl->cfg[g->pin], sval,
++					 LPI_SLEW_RATE_MASK << slew_offset);
++		else
++			lpi_cache_update(&pctrl->slew[g->slew_base_spare_1], sval,
++					 LPI_SLEW_RATE_MASK << slew_offset);
++	}
+ 
+ 	mutex_unlock(&pctrl->lock);
+ 
+@@ -316,7 +492,7 @@
+ 	 * As per Hardware Programming Guide, when configuring pin as output,
+ 	 * set the pin value before setting output-enable (OE).
+ 	 */
+-	ret = pm_runtime_resume_and_get(pctrl->dev);
++	ret = lpi_pinctrl_get(pctrl);
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -537,6 +713,10 @@
+ 
+ 	ret = of_pm_clk_add_clks(dev);
+ 	if (ret < 0 && ret != -ENODEV)
++		return ret;
++
++	ret = devm_mutex_init(dev, &pctrl->lock);
++	if (ret)
+ 		return ret;
+ 
+ 	pm_runtime_set_autosuspend_delay(dev, 100);
+@@ -559,8 +739,6 @@
+ 	pctrl->chip.label = dev_name(dev);
+ 	pctrl->chip.can_sleep = true;
+ 
+-	mutex_init(&pctrl->lock);
+-
+ 	pctrl->ctrl = devm_pinctrl_register(dev, &pctrl->desc, pctrl);
+ 	if (IS_ERR(pctrl->ctrl)) {
+ 		ret = PTR_ERR(pctrl->ctrl);
+@@ -578,11 +756,21 @@
+ 		goto err_pinctrl;
+ 	}
+ 
++	if (data->flags & LPI_FLAG_SAVE_RESTORE) {
++		pctrl->dsp_nb.notifier_call = lpi_pinctrl_sync_dsp;
++		/* Restore suppliers before SoundWire's priority-zero callback. */
++		pctrl->dsp_nb.priority = 1;
++		ret = q6dsp_clock_register_notifier(&pctrl->dsp_nb);
++		if (ret)
++			return ret;
++		ret = devm_add_action_or_reset(dev, lpi_pinctrl_unregister_notifier, pctrl);
++		if (ret)
++			return ret;
++	}
++
+ 	return 0;
+ 
+ err_pinctrl:
+-	mutex_destroy(&pctrl->lock);
+-
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(lpi_pinctrl_probe);
+@@ -592,7 +780,8 @@
+ 	struct lpi_pinctrl *pctrl = platform_get_drvdata(pdev);
+ 	int i;
+ 
+-	mutex_destroy(&pctrl->lock);
++	if (pctrl->data->flags & LPI_FLAG_SAVE_RESTORE)
++		devm_release_action(&pdev->dev, lpi_pinctrl_unregister_notifier, pctrl);
+ 
+ 	for (i = 0; i < pctrl->data->npins; i++)
+ 		pinctrl_generic_remove_group(pctrl->ctrl, i);
+diff --git a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.h b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.h
+--- a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.h
++++ b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.h
+@@ -98,6 +98,8 @@
+  */
+ #define LPI_FLAG_SLEW_RATE_SAME_REG			BIT(0)
+ #define LPI_FLAG_USE_PREDEFINED_PIN_OFFSET		BIT(1)
++/* Opt in only with a runtime resume callback that restores the saved pins. */
++#define LPI_FLAG_SAVE_RESTORE				BIT(2)
+ 
+ struct lpi_pingroup {
+ 	unsigned int pin;
+@@ -125,6 +127,7 @@
+ 	unsigned int flags;
+ };
+ 
++int lpi_pinctrl_runtime_resume(struct device *dev);
+ int lpi_pinctrl_probe(struct platform_device *pdev);
+ void lpi_pinctrl_remove(struct platform_device *pdev);
+ 
+diff --git a/drivers/pinctrl/qcom/pinctrl-sm8550-lpass-lpi.c b/drivers/pinctrl/qcom/pinctrl-sm8550-lpass-lpi.c
+--- a/drivers/pinctrl/qcom/pinctrl-sm8550-lpass-lpi.c
++++ b/drivers/pinctrl/qcom/pinctrl-sm8550-lpass-lpi.c
+@@ -201,6 +201,7 @@
+ 	.ngroups = ARRAY_SIZE(sm8550_groups),
+ 	.functions = sm8550_functions,
+ 	.nfunctions = ARRAY_SIZE(sm8550_functions),
++	.flags = LPI_FLAG_SAVE_RESTORE,
+ };
+ 
+ static const struct of_device_id lpi_pinctrl_of_match[] = {
+@@ -213,7 +214,7 @@
+ MODULE_DEVICE_TABLE(of, lpi_pinctrl_of_match);
+ 
+ static const struct dev_pm_ops lpi_pinctrl_pm_ops = {
+-	RUNTIME_PM_OPS(pm_clk_suspend, pm_clk_resume, NULL)
++	RUNTIME_PM_OPS(pm_clk_suspend, lpi_pinctrl_runtime_resume, NULL)
+ };
+ 
+ static struct platform_driver lpi_pinctrl_driver = {
