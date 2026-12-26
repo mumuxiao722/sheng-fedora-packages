@@ -16,6 +16,11 @@ on:
       - 'scripts/ci/publish-release.sh'
       - 'kernel-sm8550/**'
   workflow_dispatch:
+    inputs:
+      build_ref:
+        description: Git ref to build; dispatch ref stays fixed for Actions cache scope
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -41,6 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.build_ref || github.ref }}
           persist-credentials: false
 
       - name: Prepare ccache
@@ -94,7 +100,7 @@ jobs:
   release:
     name: Update Fedora 45 release
     needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
