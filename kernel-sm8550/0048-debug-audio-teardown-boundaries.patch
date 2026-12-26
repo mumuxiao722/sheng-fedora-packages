@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Sat, 26 Dec 2026 23:00:00 +0800
+Subject: [PATCH] debug: trace audio teardown boundaries for recovery9
+
+Temporary downstream diagnostics, disabled by default via dev_dbg().
+Enable only the recovery-trace format sites for the active-stream test.
+
+Bracket GPR port draining, graph release, APM/PRM teardown and LPASS
+macro clock shutdown. Capture the journal on another machine before
+triggering PDR, since recovery8 rebooted before its delayed collector
+could save the failure. These markers narrow the last completed step;
+a missing end marker alone does not prove a deadlock or MMIO fault.
+
+Remove this patch before preparing upstream submissions.
+
+---
+diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
+--- a/drivers/soc/qcom/apr.c
++++ b/drivers/soc/qcom/apr.c
+@@ -85,7 +85,9 @@
+ 	spin_unlock_irqrestore(&gpr->svcs_lock, flags);
+ 
+ 	/* A receiver may have found this port before it left the IDR. */
++	dev_dbg(gpr->dev, "recovery-trace: port %x drain begin\n", port->id);
+ 	flush_workqueue(gpr->rxwq);
++	dev_dbg(gpr->dev, "recovery-trace: port %x drain end\n", port->id);
+ 	kfree(port);
+ }
+ EXPORT_SYMBOL_GPL(gpr_free_port);
+diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
+--- a/sound/soc/codecs/lpass-rx-macro.c
++++ b/sound/soc/codecs/lpass-rx-macro.c
+@@ -2036,6 +2036,7 @@
+ 	struct regmap *regmap = rx->regmap;
+ 	int ret;
+ 
++	dev_dbg(rx->dev, "recovery-trace: RX mclk %d begin\n", mclk_enable);
+ 	if (mclk_enable) {
+ 		if (rx->rx_mclk_users == 0) {
+ 			regmap_update_bits(regmap, CDC_RX_CLK_RST_CTRL_MCLK_CONTROL,
+@@ -2073,6 +2074,7 @@
+ 		}
+ 	}
+ 
++	dev_dbg(rx->dev, "recovery-trace: RX mclk %d end\n", mclk_enable);
+ 	return 0;
+ }
+ 
+@@ -3712,11 +3714,13 @@
+ {
+ 	struct rx_macro *rx = to_rx_macro(hw);
+ 
++	dev_dbg(rx->dev, "recovery-trace: RX SWR gate disable begin\n");
+ 	regmap_update_bits(rx->regmap, CDC_RX_CLK_RST_CTRL_SWR_CONTROL, 
+ 			   CDC_RX_SWR_CLK_EN_MASK, 0);
+ 
+ 	rx_macro_mclk_enable(rx, false);
+ 	pm_runtime_put_autosuspend(rx->dev);
++	dev_dbg(rx->dev, "recovery-trace: RX SWR gate disable end\n");
+ }
+ 
+ static int swclk_gate_is_enabled(struct clk_hw *hw)
+@@ -3976,9 +3980,11 @@
+ 	struct rx_macro *rx = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	dev_dbg(dev, "recovery-trace: RX suspend begin\n");
+ 	regcache_cache_only(rx->regmap, true);
+ 
+ 	ret = pm_clk_suspend(dev);
++	dev_dbg(dev, "recovery-trace: RX suspend clocks %d\n", ret);
+ 	if (ret) {
+ 		regcache_cache_only(rx->regmap, false);
+ 		return ret;
+diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+--- a/sound/soc/codecs/lpass-tx-macro.c
++++ b/sound/soc/codecs/lpass-tx-macro.c
+@@ -617,6 +617,7 @@
+ 	struct regmap *regmap = tx->regmap;
+ 	int ret;
+ 
++	dev_dbg(tx->dev, "recovery-trace: TX mclk %d begin\n", mclk_enable);
+ 	if (mclk_enable) {
+ 		if (tx->tx_mclk_users == 0) {
+ 			/* 9.6MHz MCLK, set value 0x00 if other frequency */
+@@ -648,6 +649,7 @@
+ 		}
+ 	}
+ exit:
++	dev_dbg(tx->dev, "recovery-trace: TX mclk %d end\n", mclk_enable);
+ 	return 0;
+ }
+ 
+@@ -2190,11 +2192,13 @@
+ 	struct tx_macro *tx = to_tx_macro(hw);
+ 	struct regmap *regmap = tx->regmap;
+ 
++	dev_dbg(tx->dev, "recovery-trace: TX SWR gate disable begin\n");
+ 	regmap_update_bits(regmap, CDC_TX_CLK_RST_CTRL_SWR_CONTROL,
+ 			   CDC_TX_SWR_CLK_EN_MASK, 0x0);
+ 
+ 	tx_macro_mclk_enable(tx, false);
+ 	pm_runtime_put_autosuspend(tx->dev);
++	dev_dbg(tx->dev, "recovery-trace: TX SWR gate disable end\n");
+ }
+ 
+ static int swclk_gate_is_enabled(struct clk_hw *hw)
+@@ -2414,9 +2418,11 @@
+ 	struct tx_macro *tx = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	dev_dbg(dev, "recovery-trace: TX suspend begin\n");
+ 	regcache_cache_only(tx->regmap, true);
+ 
+ 	ret = pm_clk_suspend(dev);
++	dev_dbg(dev, "recovery-trace: TX suspend clocks %d\n", ret);
+ 	if (ret) {
+ 		regcache_cache_only(tx->regmap, false);
+ 		return ret;
+diff --git a/sound/soc/codecs/lpass-va-macro.c b/sound/soc/codecs/lpass-va-macro.c
+--- a/sound/soc/codecs/lpass-va-macro.c
++++ b/sound/soc/codecs/lpass-va-macro.c
+@@ -500,6 +500,7 @@
+ {
+ 	struct regmap *regmap = va->regmap;
+ 
++	dev_dbg(va->dev, "recovery-trace: VA mclk %d begin\n", mclk_enable);
+ 	if (mclk_enable) {
+ 		va_clk_rsc_fs_gen_request(va, true);
+ 		regcache_mark_dirty(regmap);
+@@ -508,6 +509,7 @@
+ 		va_clk_rsc_fs_gen_request(va, false);
+ 	}
+ 
++	dev_dbg(va->dev, "recovery-trace: VA mclk %d end\n", mclk_enable);
+ 	return 0;
+ }
+ 
+@@ -1721,9 +1723,11 @@
+ 	struct va_macro *va = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	dev_dbg(dev, "recovery-trace: VA suspend begin\n");
+ 	regcache_cache_only(va->regmap, true);
+ 
+ 	ret = pm_clk_suspend(dev);
++	dev_dbg(dev, "recovery-trace: VA suspend clocks %d\n", ret);
+ 	if (ret) {
+ 		regcache_cache_only(va->regmap, false);
+ 		return ret;
+diff --git a/sound/soc/qcom/qdsp6/q6apm-dai.c b/sound/soc/qcom/qdsp6/q6apm-dai.c
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -458,6 +458,7 @@
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	struct q6apm_dai_rtd *prtd = runtime->private_data;
+ 
++	dev_dbg(component->dev, "recovery-trace: FE close begin\n");
+ 	if (prtd->state) {
+ 		/* only stop graph that is started */
+ 		q6apm_graph_stop(prtd->graph);
+@@ -469,6 +470,7 @@
+ 	kfree(prtd);
+ 	runtime->private_data = NULL;
+ 
++	dev_dbg(component->dev, "recovery-trace: FE close end\n");
+ 	return 0;
+ }
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -187,6 +187,7 @@
+ 	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(dai->dev);
+ 	int rc;
+ 
++	dev_dbg(dai->dev, "recovery-trace: BE %d shutdown begin\n", dai->id);
+ 	if (dai_data->is_port_started[dai->id]) {
+ 		rc = q6apm_graph_stop(dai_data->graph[dai->id]);
+ 		dai_data->is_port_started[dai->id] = false;
+@@ -198,6 +199,7 @@
+ 		q6apm_graph_close(dai_data->graph[dai->id]);
+ 		dai_data->graph[dai->id] = NULL;
+ 	}
++	dev_dbg(dai->dev, "recovery-trace: BE %d shutdown end\n", dai->id);
+ }
+ 
+ static int q6apm_lpass_dai_trigger(struct snd_pcm_substream *substream, int cmd,
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -135,7 +135,9 @@
+ 	graph = container_of(ref, struct audioreach_graph, refcount);
+ 	apm = graph->apm;
+ 
++	dev_dbg(apm->dev, "recovery-trace: shared graph %u release begin\n", graph->id);
+ 	audioreach_graph_mgmt_cmd(graph, APM_CMD_GRAPH_CLOSE);
++	dev_dbg(apm->dev, "recovery-trace: shared graph %u command returned\n", graph->id);
+ 
+ 	mutex_lock(&apm->lock);
+ 	graph = idr_remove(&apm->graph_idr, graph->id);
+@@ -804,10 +806,13 @@
+ {
+ 	struct audioreach_graph *ar_graph = graph->ar_graph;
+ 
++	dev_dbg(graph->dev, "recovery-trace: graph %u close begin\n", graph->id);
+ 	/* Stop new callbacks and drain an in-flight callback before its state dies. */
+ 	gpr_free_port(graph->port);
++	dev_dbg(graph->dev, "recovery-trace: graph %u port drained\n", graph->id);
+ 	graph->ar_graph = NULL;
+ 	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
++	dev_dbg(graph->dev, "recovery-trace: graph %u close end\n", graph->id);
+ 	kfree(graph);
+ 
+ 	return 0;
+@@ -991,13 +996,17 @@
+ {
+ 	struct q6apm *apm = dev_get_drvdata(&gdev->dev);
+ 
++	dev_dbg(&gdev->dev, "recovery-trace: APM remove begin\n");
+ 	/* Prevent a running readiness query from requeueing or publishing. */
+ 	disable_delayed_work_sync(&apm->probe_work);
+ 	q6apm_unpublish(apm);
+ 
+ 	if (apm->audio_registered) {
++		dev_dbg(&gdev->dev, "recovery-trace: APM depopulate begin\n");
+ 		of_platform_depopulate(&gdev->dev);
++		dev_dbg(&gdev->dev, "recovery-trace: APM depopulate end\n");
+ 		snd_soc_unregister_component(&gdev->dev);
++		dev_dbg(&gdev->dev, "recovery-trace: APM unregister end\n");
+ 	}
+ }
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
+--- a/sound/soc/qcom/qdsp6/q6prm.c
++++ b/sound/soc/qcom/qdsp6/q6prm.c
+@@ -387,11 +387,13 @@
+ 	if (!ctl)
+ 		return;
+ 
++	dev_dbg(&gdev->dev, "recovery-trace: PRM remove begin\n");
+ 	/* Fail new clock requests first, then mark what the DSP dropped */
+ 	scoped_guard(mutex, &q6prm_clkctl_lock)
+ 		ctl->prm = NULL;
+ 
+ 	q6dsp_clock_dsp_down(&ctl->pdev->dev);
++	dev_dbg(&gdev->dev, "recovery-trace: PRM clocks down\n");
+ }
+ 
+ #ifdef CONFIG_OF

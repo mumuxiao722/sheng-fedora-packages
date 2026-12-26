@@ -59,6 +59,9 @@ Patch35:         0042-asoc-qcom-q6apm-restore-q6prm-clocks-before-card-bind.patc
 Patch36:         0043-misc-fastrpc-initialize-channel-before-registering-device.patch
 Patch37:         0044-asoc-codecs-lpass-macro-resync-before-soundwire-enable.patch
 Patch38:         0045-pinctrl-qcom-restore-lpass-pins-after-dsp-restart.patch
+Patch39:         0046-soc-qcom-drain-dynamic-gpr-ports-before-free.patch
+Patch40:         0047-pm-clk-preserve-enabled-clocks-on-resume-error.patch
+Patch41:         0048-debug-audio-teardown-boundaries.patch
 
 BuildRequires:   bc bison dwarves diffutils elfutils-devel findutils git-core hmaccalc hostname make openssl-devel perl-interpreter rsync tar which flex bzip2 xz zstd python3 python3-devel python3-pyyaml rust rust-src bindgen rustfmt clippy opencsd-devel net-tools
 BuildRequires:   clang lld llvm ccache patch
@@ -88,7 +91,7 @@ with the same layout as Fedora's kernel-devel.
 
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
-%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P21 -P22 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -P32 -P33 -P34 -P35 -P36 -P37 -P38 -p1 -F0
+%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P21 -P22 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -P32 -P33 -P34 -P35 -P36 -P37 -P38 -P39 -P40 -P41 -p1 -F0
 
 # Unpack the out-of-tree v4l2loopback source next to the kernel tree.  Fedora
 # keeps out-of-tree modules inside the kernel package (see
@@ -122,8 +125,8 @@ export CCACHE_NOHASHDIR="true"
 mkdir -p "$CCACHE_DIR"
 
 make ARCH=arm64 CC="ccache clang" LLVM=1 LOCALVERSION="${LOCALVERSION_FULL}" olddefconfig
-# Fail if dependency resolution drops the requested USB/IP configuration.
-for setting in CONFIG_USBIP_CORE=m CONFIG_USBIP_VHCI_HCD=m CONFIG_USBIP_VHCI_HC_PORTS=8 CONFIG_USBIP_VHCI_NR_HCS=1 CONFIG_QCOM_APR=m; do
+# Fail if dependency resolution drops the requested test configuration.
+for setting in CONFIG_USBIP_CORE=m CONFIG_USBIP_VHCI_HCD=m CONFIG_USBIP_VHCI_HC_PORTS=8 CONFIG_USBIP_VHCI_NR_HCS=1 CONFIG_QCOM_APR=m CONFIG_DEBUG_FS=y CONFIG_DYNAMIC_DEBUG=y; do
     grep -Fxq "$setting" .config || exit 1
 done
 
@@ -252,6 +255,12 @@ fi
 echo "SUCCESS: U-Boot boot files synced for ${KERNEL_RELEASE}"
 
 %changelog
+* Sat Dec 26 2026 Yong Zhang <zy349931@163.com> - 7.3.4-24.sheng
+- Recovery9 candidate: drain dynamic GPR ports before releasing graph state.
+- Check audio buffers and indices while holding the graph lock.
+- Roll back only clocks newly enabled by a failing PM clock resume.
+- Add disabled-by-default teardown diagnostics; device validation pending.
+
 * Wed Dec 23 2026 Yong Zhang <zy349931@163.com> - 7.3.4-18.sheng
 - Retry SPF readiness from cancellable delayed work without blocking GPR probe.
 - Register APM audio components and children only after a ready response.

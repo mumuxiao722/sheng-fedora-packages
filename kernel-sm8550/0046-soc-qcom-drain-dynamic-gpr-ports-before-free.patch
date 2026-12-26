@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Sat, 26 Dec 2026 23:00:00 +0800
+Subject: [PATCH] soc: qcom: drain dynamic GPR callbacks before freeing graph state
+
+Local recovery9 candidate on top of recovery8. Not yet device tested.
+
+An RX worker can look up a dynamic port just before gpr_free_port()
+removes it from the IDR. Removing the entry prevents later lookups but
+does not protect that worker's port, callback data or graph.
+
+Drain the RX workqueue after removing the entry, outside svcs_lock.
+Keep the graph and its shared state alive until that drain finishes.
+Graph close callers run in process context, outside the RX worker and
+without holding the graph lock; this is required for the drain.
+Shared graph management uses the APM service port, not the removed port.
+
+Also reject missing buffers and invalid indices under graph->lock in
+both buffer-completion and enqueue paths. A callback which has already
+left the completion-side critical section can reach q6apm_read() after
+free_fragments() has cleared the buffers.
+
+These are source-confirmed lifetime and bounds defects. The recovery8
+active-recording PDR reboot has no crash stack and is not yet proven to
+be caused by them.
+
+---
+diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
+--- a/drivers/soc/qcom/apr.c
++++ b/drivers/soc/qcom/apr.c
+@@ -74,6 +74,7 @@
+ }
+ EXPORT_SYMBOL_GPL(apr_send_pkt);
+ 
++/* Process context only; callers must not run on the receive workqueue. */
+ void gpr_free_port(gpr_port_t *port)
+ {
+ 	struct packet_router *gpr = port->pr;
+@@ -83,6 +84,8 @@
+ 	idr_remove(&gpr->svcs_idr, port->id);
+ 	spin_unlock_irqrestore(&gpr->svcs_lock, flags);
+ 
++	/* A receiver may have found this port before it left the IDR. */
++	flush_workqueue(gpr->rxwq);
+ 	kfree(port);
+ }
+ EXPORT_SYMBOL_GPL(gpr_free_port);
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -497,6 +497,10 @@
+ 	write_buffer = (void *)pkt + GPR_HDR_SIZE;
+ 
+ 	mutex_lock(&graph->lock);
++	if (!graph->rx_data.buf || graph->rx_data.dsp_buf >= graph->rx_data.num_periods) {
++		mutex_unlock(&graph->lock);
++		return -EINVAL;
++	}
+ 	ab = &graph->rx_data.buf[graph->rx_data.dsp_buf];
+ 
+ 	write_buffer->buf_addr_lsw = lower_32_bits(ab->phys);
+@@ -534,6 +538,10 @@
+ 
+ 	mutex_lock(&graph->lock);
+ 	port = &graph->tx_data;
++	if (!port->buf || port->dsp_buf >= port->num_periods) {
++		mutex_unlock(&graph->lock);
++		return -EINVAL;
++	}
+ 	ab = &port->buf[port->dsp_buf];
+ 
+ 	read_buffer->buf_addr_lsw = lower_32_bits(ab->phys);
+@@ -599,7 +607,7 @@
+ 		token = hdr->token & APM_WRITE_TOKEN_MASK;
+ 
+ 		done = data->payload;
+-		if (!graph->rx_data.buf) {
++		if (!graph->rx_data.buf || token >= graph->rx_data.num_periods) {
+ 			mutex_unlock(&graph->lock);
+ 			break;
+ 		}
+@@ -625,7 +633,7 @@
+ 		client_event = APM_CLIENT_EVENT_DATA_READ_DONE;
+ 		mutex_lock(&graph->lock);
+ 		rd_done = data->payload;
+-		if (!graph->tx_data.buf) {
++		if (!graph->tx_data.buf || hdr->token >= graph->tx_data.num_periods) {
+ 			mutex_unlock(&graph->lock);
+ 			break;
+ 		}
+@@ -796,9 +804,10 @@
+ {
+ 	struct audioreach_graph *ar_graph = graph->ar_graph;
+ 
++	/* Stop new callbacks and drain an in-flight callback before its state dies. */
++	gpr_free_port(graph->port);
+ 	graph->ar_graph = NULL;
+ 	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
+-	gpr_free_port(graph->port);
+ 	kfree(graph);
+ 
+ 	return 0;

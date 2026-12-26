@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Sat, 26 Dec 2026 23:00:00 +0800
+Subject: [PATCH] PM: clk: preserve previously enabled clocks on resume failure
+
+Correct the rollback introduced by downstream patch 0037.
+
+__pm_clk_enable() succeeds without changing an already enabled entry.
+If a later entry fails, disabling every preceding entry can therefore
+remove a clock that was enabled before this resume attempt.
+
+Record each visited entry's need for enabling under the PM clock
+operation lock. Roll back only entries enabled by this attempt. Flags
+on all preceding entries are refreshed on each walk, including retries;
+the failing entry is unwound by the clock API itself.
+
+This changes the built-in PM clock core and requires a full kernel build.
+It is not established as the cause of the active-stream reboot.
+
+---
+diff --git a/drivers/base/power/clock_ops.c b/drivers/base/power/clock_ops.c
+--- a/drivers/base/power/clock_ops.c
++++ b/drivers/base/power/clock_ops.c
+@@ -34,6 +34,8 @@
+ 	struct clk *clk;
+ 	enum pce_status status;
+ 	bool enabled_when_prepared;
++	/* Protected by the PM clock operation lock; local to each resume attempt. */
++	bool resume_enabled;
+ };
+ 
+ /**
+@@ -530,10 +532,13 @@
+ 
+ 	ret = 0;
+ 	list_for_each_entry(ce, &psd->clock_list, node) {
++		ce->resume_enabled = ce->status == PCE_STATUS_ACQUIRED ||
++				     ce->status == PCE_STATUS_PREPARED;
+ 		ret = __pm_clk_enable(dev, ce);
+ 		if (ret) {
+ 			list_for_each_entry_continue_reverse(ce, &psd->clock_list, node)
+-				__pm_clk_disable(ce);
++				if (ce->resume_enabled)
++					__pm_clk_disable(ce);
+ 			break;
+ 		}
+ 	}
