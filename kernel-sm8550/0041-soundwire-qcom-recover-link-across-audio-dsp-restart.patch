@@ -45,6 +45,16 @@ reject another broadcast after failure until the controller is reset.
 Include the last broadcast command in CMD error diagnostics so the next
 module test can distinguish enumeration from clock-stop failures.
 
+A completed ClockStopNow broadcast does not imply that the frame
+generator has stopped. Following Luke Macken's clock-stop polling work,
+allow 100 us after an acknowledged stop and poll the frame-generator bit
+on v1.6.0 and newer controllers before gating hclk. A status-read error
+or a bounded poll timeout enters the existing link-recovery path.
+
+Preserve write response codes in xfer_msg too: converting every write
+failure to SDW_CMD_IGNORED hides the broadcast timeout/error result from
+the bus core and lets its -ENODATA exceptions accept a failed operation.
+
 Register a blocking clock-consumer callback so APM can wait for controller
 resume before registering components. This keeps a transient link error
 from reaching codec component probe and discarding the pending ASoC card
@@ -100,7 +110,15 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  
  #define SWRM_COMP_SW_RESET					0x008
  #define SWRM_COMP_STATUS					0x014
-@@ -203,6 +211,17 @@
+@@ -29,6 +37,7 @@
+ #define SWRM_FRM_GEN_ENABLED					BIT(0)
+ #define SWRM_VERSION_1_3_0					0x01030000
+ #define SWRM_VERSION_1_5_1					0x01050001
++#define SWRM_VERSION_1_6_0					0x01060000
+ #define SWRM_VERSION_1_7_0					0x01070000
+ #define SWRM_VERSION_2_0_0					0x02000000
+ #define SWRM_VERSION_3_1_0					0x03010000
+@@ -203,6 +212,17 @@
  	int irq;
  	unsigned int version;
  	int wake_irq;
@@ -118,7 +136,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	int num_din_ports;
  	int num_dout_ports;
  	int nports;
-@@ -221,6 +240,10 @@
+@@ -221,6 +241,10 @@
  	u32 slave_status;
  	u32 wr_fifo_depth;
  	bool clock_stop_not_supported;
@@ -129,7 +147,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  };
  
  struct qcom_swrm_data {
-@@ -425,7 +448,7 @@
+@@ -425,7 +449,7 @@
  	return 0;
  }
  
@@ -138,7 +156,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  {
  	u32 fifo_outstanding_cmds, value;
  	int fifo_retry_count = SWR_OVERFLOW_RETRY_COUNT;
-@@ -438,17 +461,33 @@
+@@ -438,17 +462,33 @@
  
  		/* Check for space in write fifo before writing */
  		if (fifo_outstanding_cmds < ctrl->wr_fifo_depth)
@@ -179,7 +197,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static bool swrm_wait_for_wr_fifo_done(struct qcom_swrm_ctrl *ctrl)
-@@ -477,51 +516,96 @@
+@@ -477,51 +517,96 @@
  	return false;
  }
  
@@ -310,7 +328,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	return ret;
  }
  
-@@ -687,29 +771,134 @@
+@@ -687,29 +772,134 @@
  	return 0;
  }
  
@@ -460,7 +478,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static irqreturn_t qcom_swrm_irq_handler(int irq, void *dev_id)
-@@ -718,12 +907,18 @@
+@@ -718,12 +908,18 @@
  	u32 value, intr_sts, intr_sts_masked, slave_status;
  	u32 i;
  	int devnum;
@@ -482,7 +500,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  
  	do {
  		for (i = 0; i < SWRM_INTERRUPT_MAX; i++) {
-@@ -759,10 +954,7 @@
+@@ -759,10 +955,7 @@
  				dev_err_ratelimited(ctrl->dev,
  						"%s: SWR bus clsh detected\n",
  						__func__);
@@ -494,7 +512,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  				break;
  			case SWRM_INTERRUPT_STATUS_RD_FIFO_OVERFLOW:
  				ctrl->reg_read(ctrl,
-@@ -793,32 +985,40 @@
+@@ -793,32 +986,40 @@
  				ctrl->reg_read(ctrl,
  					       ctrl->reg_layout[SWRM_REG_CMD_FIFO_STATUS],
  					       &value);
@@ -547,7 +565,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  				break;
  			case SWRM_INTERRUPT_STATUS_BUS_RESET_FINISHED_V2:
  				break;
-@@ -849,7 +1049,7 @@
+@@ -849,11 +1050,39 @@
  				intr_sts);
  		ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_STATUS],
  			       &intr_sts);
@@ -556,7 +574,39 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} while (intr_sts_masked);
  
  	clk_disable_unprepare(ctrl->hclk);
-@@ -870,8 +1070,7 @@
+ 	return ret;
++}
++
++static int swrm_wait_for_frame_gen_disabled(struct qcom_swrm_ctrl *ctrl)
++{
++	u32 status;
++	int retry, ret;
++
++	/* Older revisions cannot report this with HCLK and MCLK coupled. */
++	if (ctrl->version < SWRM_VERSION_1_6_0)
++		return 0;
++
++	for (retry = 0; retry < SWRM_LINK_STATUS_RETRY_CNT; retry++) {
++		ret = ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_FRAME_GEN_ENABLED],
++				     &status);
++		if (ret) {
++			dev_err_ratelimited(ctrl->dev, "clock-stop status read failed: %d\n", ret);
++			return ret;
++		}
++		if (!(status & SWRM_FRM_GEN_ENABLED)) {
++			dev_dbg(ctrl->dev, "clock stop confirmed, status %#x, poll %d\n",
++				status, retry);
++			return 0;
++		}
++		usleep_range(500, 510);
++	}
++
++	dev_err_ratelimited(ctrl->dev, "frame generator did not stop, status %#x\n", status);
++	return -ETIMEDOUT;
+ }
+ 
+ static bool swrm_wait_for_frame_gen_enabled(struct qcom_swrm_ctrl *ctrl)
+@@ -870,8 +1099,7 @@
  		usleep_range(500, 510);
  	} while (retry--);
  
@@ -566,7 +616,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  
  	return false;
  }
-@@ -891,6 +1090,10 @@
+@@ -891,6 +1119,10 @@
  	/* Enable Auto enumeration */
  	ctrl->reg_write(ctrl, SWRM_ENUMERATOR_CFG_ADDR, 1);
  
@@ -577,7 +627,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	ctrl->intr_mask = SWRM_INTERRUPT_STATUS_RMSK;
  	/* Mask soundwire interrupts */
  	if (ctrl->version < SWRM_VERSION_2_0_0)
-@@ -945,7 +1148,10 @@
+@@ -945,7 +1177,10 @@
  			SWRM_COMP_CFG_IRQ_LEVEL_OR_PULSE_MSK |
  			SWRM_COMP_CFG_ENABLE_MSK);
  
@@ -589,7 +639,16 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	ctrl->slave_status = 0;
  	ctrl->reg_read(ctrl, SWRM_COMP_PARAMS, &val);
  
-@@ -1614,6 +1820,9 @@
+@@ -1007,7 +1242,7 @@
+ 							msg->dev_num,
+ 						       msg->addr + i);
+ 			if (ret)
+-				return SDW_CMD_IGNORED;
++				return ret;
+ 		}
+ 	}
+ 
+@@ -1614,6 +1849,9 @@
  	ctrl->dev = dev;
  	dev_set_drvdata(&pdev->dev, ctrl);
  	mutex_init(&ctrl->port_lock);
@@ -599,7 +658,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	init_completion(&ctrl->broadcast);
  	init_completion(&ctrl->enumeration);
  
-@@ -1649,7 +1858,7 @@
+@@ -1649,7 +1887,7 @@
  	ret = devm_request_threaded_irq(dev, ctrl->irq, NULL,
  					qcom_swrm_irq_handler,
  					IRQF_TRIGGER_RISING |
@@ -608,7 +667,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  					"soundwire", ctrl);
  	if (ret) {
  		dev_err(dev, "Failed to request soundwire irq\n");
-@@ -1660,11 +1869,12 @@
+@@ -1660,11 +1898,12 @@
  	if (ctrl->wake_irq > 0) {
  		ret = devm_request_threaded_irq(dev, ctrl->wake_irq, NULL,
  						qcom_swrm_wake_irq_handler,
@@ -623,7 +682,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  		}
  	}
  
-@@ -1682,6 +1892,7 @@
+@@ -1682,6 +1921,7 @@
  		goto err_clk;
  	}
  
@@ -631,7 +690,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	qcom_swrm_init(ctrl);
  	wait_for_completion_timeout(&ctrl->enumeration,
  				    msecs_to_jiffies(TIMEOUT_MS));
-@@ -1693,6 +1904,12 @@
+@@ -1693,6 +1933,12 @@
  		(ctrl->version >> 24) & 0xff, (ctrl->version >> 16) & 0xff,
  		ctrl->version & 0xffff);
  
@@ -644,7 +703,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	pm_runtime_set_autosuspend_delay(dev, 3000);
  	pm_runtime_use_autosuspend(dev);
  	pm_runtime_mark_last_busy(dev);
-@@ -1708,6 +1925,8 @@
+@@ -1708,6 +1954,8 @@
  	return 0;
  
  err_master_add:
@@ -653,7 +712,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	sdw_bus_master_delete(&ctrl->bus);
  err_clk:
  	clk_disable_unprepare(ctrl->hclk);
-@@ -1719,47 +1938,114 @@
+@@ -1719,47 +1967,114 @@
  {
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(&pdev->dev);
  
@@ -797,7 +856,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  	} else {
  		reset_control_reset(ctrl->audio_cgcr);
  
-@@ -1777,6 +2063,7 @@
+@@ -1777,6 +2092,7 @@
  		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CLEAR],
  			SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET);
  
@@ -805,7 +864,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  		ctrl->intr_mask |= SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
  		if (ctrl->version < SWRM_VERSION_2_0_0)
  			ctrl->reg_write(ctrl,
-@@ -1785,16 +2072,67 @@
+@@ -1785,16 +2101,67 @@
  		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CPU_EN],
  				ctrl->intr_mask);
  
@@ -879,7 +938,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  }
  
  static int __maybe_unused swrm_runtime_suspend(struct device *dev)
-@@ -1802,9 +2140,28 @@
+@@ -1802,9 +2169,28 @@
  	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
  	int ret;
  
@@ -909,7 +968,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  		ctrl->intr_mask &= ~SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
  		if (ctrl->version < SWRM_VERSION_2_0_0)
  			ctrl->reg_write(ctrl,
-@@ -1812,30 +2169,42 @@
+@@ -1812,30 +2198,49 @@
  					ctrl->intr_mask);
  		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CPU_EN],
  				ctrl->intr_mask);
@@ -929,11 +988,21 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  		if (ret < 0 && ret != -ENODATA) {
 -			dev_err(dev, "bus clock stop failed %d", ret);
 -			return ret;
+-		}
+-	}
+-
 +			dev_err(dev, "bus clock stop failed %d\n", ret);
 +			goto recover;
- 		}
- 	}
- 
++		}
++		if (!ret) {
++			/* Command completion precedes the actual end of the frame. */
++			usleep_range(100, 105);
++			ret = swrm_wait_for_frame_gen_disabled(ctrl);
++			if (ret)
++				goto recover;
++		}
++	}
++
 +suspend:
  	clk_disable_unprepare(ctrl->hclk);
  
