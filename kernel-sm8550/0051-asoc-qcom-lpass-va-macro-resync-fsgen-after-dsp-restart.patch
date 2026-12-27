@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Sun, 27 Dec 2026 13:15:00 +0800
+Subject: [PATCH] ASoC: codecs: lpass-va-macro: resync fsgen after DSP restart
+
+After an ADSP restart the VA macro can remain runtime active while its
+register state and fsgen clock request are lost.  TX/RX macro SoundWire
+clock gates may stay logically enabled too, so replaying their PM clocks
+does not re-run the VA fsgen enable path.  The TX SoundWire controller
+then fails to start its frame generator and the sound card never rebinds.
+
+Register a Q6DSP clock-consumer callback in the VA macro driver that
+re-applies the fsgen register request when DSP readiness is synchronized,
+before the higher-priority pin and SoundWire callbacks.  Only called when
+the fsgen output is prepared; this uses the existing runtime PM reference
+and cached register state.
+
+This is a downstream recovery10 test fix, not yet upstream material.
+
+---
+diff --git a/sound/soc/codecs/lpass-va-macro.c b/sound/soc/codecs/lpass-va-macro.c
+--- a/sound/soc/codecs/lpass-va-macro.c
++++ b/sound/soc/codecs/lpass-va-macro.c
+@@ -7,6 +7,7 @@
+ #include <linux/init.h>
+ #include <linux/io.h>
+ #include <linux/module.h>
++#include <linux/notifier.h>
+ #include <linux/of_clk.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+@@ -17,6 +18,7 @@
+ #include <sound/soc.h>
+ #include <sound/soc-dapm.h>
+ #include <sound/tlv.h>
++#include <linux/soc/qcom/q6dsp-lpass-clocks.h>
+ 
+ #include "lpass-macro-common.h"
+ 
+@@ -220,6 +222,8 @@
+ 	struct clk *fsgen;
+ 	struct clk_hw hw;
+ 	struct lpass_macro *pds;
++	struct notifier_block dsp_nb;
++	bool fsgen_enabled;
+ 
+ 	s32 dmic_0_1_clk_cnt;
+ 	s32 dmic_2_3_clk_cnt;
+@@ -1371,15 +1375,51 @@
+ 		regmap_update_bits(regmap, CDC_VA_CLK_RST_CTRL_SWR_CONTROL,
+ 				   CDC_VA_SWR_CLK_EN_MASK, CDC_VA_SWR_CLK_ENABLE);
+ 
++	WRITE_ONCE(va->fsgen_enabled, true);
+ 	return 0;
+ }
+ 
++static int va_macro_sync_dsp(struct notifier_block *nb,
++			     unsigned long event, void *data)
++{
++	struct va_macro *va = container_of(nb, struct va_macro, dsp_nb);
++	int ret;
++
++	if (event != Q6DSP_CLOCKS_SYNC || !READ_ONCE(va->fsgen_enabled))
++		return NOTIFY_DONE;
++
++	/*
++	 * The VA macro can stay runtime active across the DSP stop, so its
++	 * fsgen register state is not replayed by runtime resume.  Re-apply
++	 * the fsgen clock request and cached register state before SoundWire
++	 * consumers use this clock to start their frame generators.
++	 */
++	ret = pm_runtime_resume_and_get(va->dev);
++	if (ret < 0)
++		return notifier_from_errno(ret);
++
++	va_macro_mclk_enable(va, true);
++	pm_runtime_mark_last_busy(va->dev);
++	pm_runtime_put_autosuspend(va->dev);
++
++	return NOTIFY_OK;
++}
++
++static void va_macro_unregister_notifier(void *data)
++{
++	struct va_macro *va = data;
++
++	q6dsp_clock_unregister_notifier(&va->dsp_nb);
++}
++
+ static void fsgen_gate_disable(struct clk_hw *hw)
+ {
+ 	struct va_macro *va = to_va_macro(hw);
+ 	struct regmap *regmap = va->regmap;
+ 	int ret;
+ 
++	WRITE_ONCE(va->fsgen_enabled, false);
++
+ 	if (va->has_swr_master)
+ 		regmap_update_bits(regmap, CDC_VA_CLK_RST_CTRL_SWR_CONTROL,
+ 			   CDC_VA_SWR_CLK_EN_MASK, 0x0);
+@@ -1693,6 +1733,15 @@
+ 		goto err_rpm_put;
+ 	}
+ 
++	va->dsp_nb.notifier_call = va_macro_sync_dsp;
++	va->dsp_nb.priority = 2;
++	ret = q6dsp_clock_register_notifier(&va->dsp_nb);
++	if (ret)
++		goto err_rpm_put;
++	ret = devm_add_action_or_reset(dev, va_macro_unregister_notifier, va);
++	if (ret)
++		goto err_rpm_put;
++
+ 	rpm_ret = pm_runtime_put_autosuspend(dev);
+ 	if (rpm_ret < 0)
+ 		dev_warn(dev, "runtime PM put failed after probe: %d\n", rpm_ret);
+diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2946,6 +2946,7 @@
+ config SND_SOC_LPASS_VA_MACRO
+ 	depends on COMMON_CLK
+ 	depends on PM_CLK
++	depends on SND_SOC_QDSP6_COMMON || !SND_SOC_QDSP6_COMMON
+ 	select REGMAP_MMIO
+ 	select SND_SOC_LPASS_MACRO_COMMON
+ 	tristate "Qualcomm VA Macro in LPASS(Low Power Audio SubSystem)"
