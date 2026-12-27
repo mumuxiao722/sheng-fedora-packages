@@ -14,7 +14,9 @@ Export a DSP recovery generation counter from q6dsp clocks, increment it
 when the DSP goes down, and remember it in the SoundWire controller.  On
 the consumer sync callback, mark link_needs_reset when the generation
 changed, and run swrm_restart_link() explicitly if the controller stayed
-active and runtime resume therefore did not do it.
+active and runtime resume therefore did not do it.  Replay the interface
+clock prepare/unprepare cycle first so the LPASS macro clock state is
+restored after the DSP reset.
 
 Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
@@ -94,7 +96,7 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  static int qcom_swrm_sync_dsp(struct notifier_block *nb,
  			      unsigned long event, void *data)
  {
-@@ -897,14 +900,31 @@
+@@ -897,14 +900,39 @@
  	if (event != Q6DSP_CLOCKS_SYNC)
  		return NOTIFY_DONE;
  
@@ -113,6 +115,14 @@ diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
  		return notifier_from_errno(ret);
  
 +	if (ctrl->link_needs_reset) {
++		/*
++		 * The controller stayed runtime active, so its iface clock was
++		 * never re-prepared.  Replay it before rebuilding the link.
++		 */
++		clk_disable_unprepare(ctrl->hclk);
++		ret = clk_prepare_enable(ctrl->hclk);
++		if (ret)
++			goto out;
 +		ret = swrm_restart_link(ctrl);
 +		if (ret)
 +			goto out;
