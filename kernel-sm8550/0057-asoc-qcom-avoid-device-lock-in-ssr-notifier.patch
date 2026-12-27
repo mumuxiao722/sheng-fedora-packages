@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yong Zhang <zy349931@163.com>
+Date: Sun, 27 Dec 2026 23:00:00 +0800
+Subject: [PATCH] ASoC: qcom: avoid the device lock in the LPASS SSR notifier
+
+The platform remove callback holds the device lock while unregistering
+the SSR notifier. Taking that lock in the notifier deadlocks against
+the synchronous unregister.
+
+Use the notifier-owned controller directly under its clock mutex. Keep
+the device lock for callers that look up the controller through drvdata;
+notifier unregister still drains callbacks before the controller is freed.
+
+---
+diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+--- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
++++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+@@ -361,6 +361,24 @@
+ }
+ EXPORT_SYMBOL_GPL(q6dsp_clock_dev_probe);
+ 
++/* cc is pinned by the device lock or the registered SSR notifier. */
++static void q6dsp_cc_mark_down(struct q6dsp_cc *cc)
++{
++	int i;
++
++	guard(mutex)(&cc->lock);
++
++	WRITE_ONCE(q6dsp_dsp_generation, READ_ONCE(q6dsp_dsp_generation) + 1);
++	WRITE_ONCE(q6dsp_dsp_ready, false);
++	cc->dsp_restarted = true;
++	for (i = 0; i < Q6DSP_MAX_CLK_ID; i++) {
++		struct q6dsp_clk *clk = cc->clks[i];
++
++		if (clk && clk->prepared)
++			clk->lost = true;
++	}
++}
++
+ /**
+  * q6dsp_clock_dsp_down() - Mark the clocks dropped by a stopped DSP
+  * @dev: clock controller device
+@@ -372,26 +390,12 @@
+ void q6dsp_clock_dsp_down(struct device *dev)
+ {
+ 	struct q6dsp_cc *cc;
+-	int i;
+ 
+ 	guard(device)(dev);
+ 
+-	WRITE_ONCE(q6dsp_dsp_generation, READ_ONCE(q6dsp_dsp_generation) + 1);
+-
+ 	cc = dev_get_drvdata(dev);
+-	if (!cc)
+-		return;
+-
+-	guard(mutex)(&cc->lock);
+-
+-	WRITE_ONCE(q6dsp_dsp_ready, false);
+-	cc->dsp_restarted = true;
+-	for (i = 0; i < Q6DSP_MAX_CLK_ID; i++) {
+-		struct q6dsp_clk *clk = cc->clks[i];
+-
+-		if (clk && clk->prepared)
+-			clk->lost = true;
+-	}
++	if (cc)
++		q6dsp_cc_mark_down(cc);
+ }
+ EXPORT_SYMBOL_GPL(q6dsp_clock_dsp_down);
+ 
+@@ -403,7 +407,11 @@
+ 	if (action != QCOM_SSR_BEFORE_SHUTDOWN)
+ 		return NOTIFY_DONE;
+ 
+-	q6dsp_clock_dsp_down(cc->dev);
++	/*
++	 * remove holds the device lock while unregister waits for this callback.
++	 * The notifier pins cc until unregister completes; do not take that lock.
++	 */
++	q6dsp_cc_mark_down(cc);
+ 	return NOTIFY_OK;
+ }
+ 

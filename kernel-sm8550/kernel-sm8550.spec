@@ -65,6 +65,9 @@ Patch46:         0053-asoc-qcom-q6prm-mark-dsp-down-on-lpass-ssr.patch
 Patch47:         0054-asoc-qcom-q6apm-skip-apm-stop-when-dsp-down.patch
 Patch48:         0055-clk-qcom-clk-rcg2-clear-force-enable-bit.patch
 Patch49:         0056-media-i2c-s5kjn1-expose-native-analogue-gain-steps.patch
+Patch50:         0057-asoc-qcom-avoid-device-lock-in-ssr-notifier.patch
+Patch51:         0058-asoc-codecs-serialize-va-fsgen-replay.patch
+Patch52:         0059-soundwire-qcom-track-runtime-hclk-reference.patch
 
 BuildRequires:   bc bison dwarves diffutils elfutils-devel findutils git-core hmaccalc hostname make openssl-devel perl-interpreter rsync tar which flex bzip2 xz zstd python3 python3-devel python3-pyyaml rust rust-src bindgen rustfmt clippy opencsd-devel net-tools
 BuildRequires:   clang lld llvm ccache patch
@@ -258,6 +261,11 @@ fi
 echo "SUCCESS: U-Boot boot files synced for ${KERNEL_RELEASE}"
 
 %changelog
+* Sun Dec 27 2026 Yong Zhang <zy349931@163.com> - 7.3.4-24
+- Fix LPASS SSR unregister lock ordering and serialize VA fsgen replay.
+- Track SoundWire runtime iface clock ownership across failed replay.
+- Review fixes only; this revision has not been built or device-tested.
+
 * Sat Dec 26 2026 Yong Zhang <zy349931@163.com> - 7.3.4-24.sheng
 - Recovery9 candidate: drain dynamic GPR ports before releasing graph state.
 - Check audio buffers and indices while holding the graph lock.

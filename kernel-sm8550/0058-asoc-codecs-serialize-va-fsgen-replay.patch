@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yong Zhang <zy349931@163.com>
+Date: Sun, 27 Dec 2026 23:00:00 +0800
+Subject: [PATCH] ASoC: codecs: serialize VA fsgen replay with gate changes
+
+Serialize the fsgen state check and register replay with prepare and
+unprepare, so a concurrent gate disable cannot be undone by DSP sync.
+
+Take the runtime PM reference before the new mutex to avoid nesting
+ancestor clock preparation under it. Skip unused providers during sync.
+
+---
+diff --git a/sound/soc/codecs/lpass-va-macro.c b/sound/soc/codecs/lpass-va-macro.c
+--- a/sound/soc/codecs/lpass-va-macro.c
++++ b/sound/soc/codecs/lpass-va-macro.c
+@@ -8,6 +8,7 @@
+ #include <linux/io.h>
+ #include <linux/module.h>
+ #include <linux/notifier.h>
++#include <linux/mutex.h>
+ #include <linux/of_clk.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+@@ -224,6 +225,7 @@
+ 	struct lpass_macro *pds;
+ 	struct notifier_block dsp_nb;
+ 	bool fsgen_enabled;
++	struct mutex fsgen_lock;
+ 
+ 	s32 dmic_0_1_clk_cnt;
+ 	s32 dmic_2_3_clk_cnt;
+@@ -1360,25 +1362,29 @@
+ 	struct regmap *regmap = va->regmap;
+ 	int ret, rpm_ret;
+ 
++	/* Resume outside fsgen_lock: PM may prepare ancestor clocks. */
+ 	ret = pm_runtime_resume_and_get(va->dev);
+ 	if (ret < 0)
+ 		return ret;
+ 
++	mutex_lock(&va->fsgen_lock);
+ 	ret = va_macro_mclk_enable(va, true);
++	if (!ret) {
++		if (va->has_swr_master)
++			regmap_update_bits(regmap, CDC_VA_CLK_RST_CTRL_SWR_CONTROL,
++					   CDC_VA_SWR_CLK_EN_MASK, CDC_VA_SWR_CLK_ENABLE);
++		va->fsgen_enabled = true;
++	}
++	mutex_unlock(&va->fsgen_lock);
+ 	if (ret) {
+ 		rpm_ret = pm_runtime_put_autosuspend(va->dev);
+ 		if (rpm_ret < 0)
+ 			dev_warn(va->dev,
+ 				 "runtime PM put failed in fsgen enable unwind: %d\n",
+ 				 rpm_ret);
+-		return ret;
+-	}
+-	if (va->has_swr_master)
+-		regmap_update_bits(regmap, CDC_VA_CLK_RST_CTRL_SWR_CONTROL,
+-				   CDC_VA_SWR_CLK_EN_MASK, CDC_VA_SWR_CLK_ENABLE);
+-
+-	WRITE_ONCE(va->fsgen_enabled, true);
+-	return 0;
++	}
++
++	return ret;
+ }
+ 
+ static int va_macro_sync_dsp(struct notifier_block *nb,
+@@ -1387,24 +1393,22 @@
+ 	struct va_macro *va = container_of(nb, struct va_macro, dsp_nb);
+ 	int ret;
+ 
+-	if (event != Q6DSP_CLOCKS_SYNC || !READ_ONCE(va->fsgen_enabled))
++	if (event != Q6DSP_CLOCKS_SYNC)
+ 		return NOTIFY_DONE;
+ 
+-	/*
+-	 * The VA macro can stay runtime active across the DSP stop, so its
+-	 * fsgen register state is not replayed by runtime resume.  Re-apply
+-	 * the fsgen clock request and cached register state before SoundWire
+-	 * consumers use this clock to start their frame generators.
+-	 */
+-	ret = pm_runtime_resume_and_get(va->dev);
+-	if (ret < 0)
+-		return notifier_from_errno(ret);
+-
+-	va_macro_mclk_enable(va, true);
++	/* A prepared fsgen owns a PM reference; do not wake an unused provider. */
++	ret = pm_runtime_get_if_in_use(va->dev);
++	if (ret <= 0)
++		return ret < 0 ? notifier_from_errno(ret) : NOTIFY_DONE;
++
++	/* Check and replay atomically against the CCF gate callbacks. */
++	mutex_lock(&va->fsgen_lock);
++	ret = va->fsgen_enabled ? va_macro_mclk_enable(va, true) : 0;
++	mutex_unlock(&va->fsgen_lock);
+ 	pm_runtime_mark_last_busy(va->dev);
+ 	pm_runtime_put_autosuspend(va->dev);
+ 
+-	return NOTIFY_OK;
++	return notifier_from_errno(ret);
+ }
+ 
+ static void va_macro_unregister_notifier(void *data)
+@@ -1420,13 +1424,13 @@
+ 	struct regmap *regmap = va->regmap;
+ 	int ret;
+ 
+-	WRITE_ONCE(va->fsgen_enabled, false);
+-
++	mutex_lock(&va->fsgen_lock);
++	va->fsgen_enabled = false;
+ 	if (va->has_swr_master)
+ 		regmap_update_bits(regmap, CDC_VA_CLK_RST_CTRL_SWR_CONTROL,
+-			   CDC_VA_SWR_CLK_EN_MASK, 0x0);
+-
++				   CDC_VA_SWR_CLK_EN_MASK, 0x0);
+ 	va_macro_mclk_enable(va, false);
++	mutex_unlock(&va->fsgen_lock);
+ 
+ 	ret = pm_runtime_put_autosuspend(va->dev);
+ 	if (ret < 0)
+@@ -1597,6 +1601,10 @@
+ 	if (!va)
+ 		return -ENOMEM;
+ 
++	ret = devm_mutex_init(dev, &va->fsgen_lock);
++	if (ret)
++		return ret;
++
+ 	va->dev = dev;
+ 
+ 	va->macro = devm_clk_get_optional(dev, "macro");
