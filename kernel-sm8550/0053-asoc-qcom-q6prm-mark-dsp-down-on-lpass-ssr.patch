@@ -116,7 +116,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.h b/sound/soc/qcom/qdsp6/q6
 diff --git a/sound/soc/qcom/qdsp6/q6prm-clocks.c b/sound/soc/qcom/qdsp6/q6prm-clocks.c
 --- a/sound/soc/qcom/qdsp6/q6prm-clocks.c
 +++ b/sound/soc/qcom/qdsp6/q6prm-clocks.c
-@@ -116,12 +116,30 @@
+@@ -116,12 +116,29 @@
  MODULE_DEVICE_TABLE(of, q6prm_clock_device_id);
  #endif
  
@@ -131,10 +131,9 @@ diff --git a/sound/soc/qcom/qdsp6/q6prm-clocks.c b/sound/soc/qcom/qdsp6/q6prm-cl
 +	return q6dsp_clock_register_ssr_notifier(&pdev->dev, "lpass");
 +}
 +
-+static int q6prm_clock_remove(struct platform_device *pdev)
++static void q6prm_clock_remove(struct platform_device *pdev)
 +{
 +	q6dsp_clock_unregister_ssr_notifier(&pdev->dev);
-+	return 0;
 +}
 +
  static struct platform_driver q6prm_clock_platform_driver = {
