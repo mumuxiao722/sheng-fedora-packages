@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Sun, 27 Dec 2026 16:20:00 +0800
+Subject: [PATCH] ASoC: qcom: q6apm: skip APM stop when the DSP is already down
+
+q6apm_graph_stop() sends APM_CMD_GRAPH_STOP even after an ADSP crash.
+The command fails with -EIO, and q6apm_lpass_dai_shutdown() logs the
+harmless-looking but noisy "failed to stop APM port (-5)" during every
+teardown. The DSP has already discarded its graph state, so there is no
+stop command to send.
+
+Return success after accounting for the last start_count reference when
+q6dsp clock state reports the DSP is down. The graph close path still
+releases the shared graph and dynamic port normally.
+
+---
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -852,6 +852,10 @@
+ 	if (--ar_graph->start_count > 0)
+ 		return 0;
+ 
++	/* The stopped DSP has already discarded all active graph state. */
++	if (!q6dsp_clock_dsp_is_ready())
++		return 0;
++
+ 	return audioreach_graph_mgmt_cmd(ar_graph, APM_CMD_GRAPH_STOP);
+ }
+ EXPORT_SYMBOL_GPL(q6apm_graph_stop);
