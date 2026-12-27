@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Wed, 23 Dec 2026 18:30:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 16 Mar 2027 16:30:00 +0800
 Subject: [PATCH] PM: clk: propagate clock enable failures from pm_clk_resume()
 
 pm_clk_resume() turns on every clock in the device's PM clock list but
@@ -9,15 +9,32 @@ register accesses after its clocks failed to enable, which can lock up or
 reset the SoC when the clock provider is gone (for example during ADSP
 recovery).
 
-Make __pm_clk_enable() return its error, disable clocks enabled earlier in
-the same resume attempt, and return the failure to the caller.
+Make __pm_clk_enable() return its error, roll back only clocks that this
+resume attempt enabled, and return the failure to the caller.  Reuse the
+same disable helper from pm_clk_suspend(); tracking which entries were
+enabled during the attempt keeps a pre-existing ENABLED entry from being
+turned off on a later failure, including across retries.
 
-Signed-off-by: mumuxiao722 <zy349931@163.com>
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
+ drivers/base/power/clock_ops.c | 51 ++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 35 insertions(+), 16 deletions(-)
+
+Rebased onto <BASE_HASH>.
+
 diff --git a/drivers/base/power/clock_ops.c b/drivers/base/power/clock_ops.c
 --- a/drivers/base/power/clock_ops.c
 +++ b/drivers/base/power/clock_ops.c
-@@ -144,7 +144,7 @@
+@@ -34,6 +34,8 @@
+ 	struct clk *clk;
+ 	enum pce_status status;
+ 	bool enabled_when_prepared;
++	/* Protected by the PM clock operation lock; local to each resume attempt. */
++	bool resume_enabled;
+ };
+ 
+ /**
+@@ -144,7 +146,7 @@
   * @dev: The device for the given clock
   * @ce: PM clock entry corresponding to the clock.
   */
@@ -26,7 +43,7 @@ diff --git a/drivers/base/power/clock_ops.c b/drivers/base/power/clock_ops.c
  {
  	int ret;
  
-@@ -156,13 +156,29 @@
+@@ -156,13 +158,29 @@
  		ret = clk_enable(ce->clk);
  		break;
  	default:
@@ -57,7 +74,7 @@ diff --git a/drivers/base/power/clock_ops.c b/drivers/base/power/clock_ops.c
  }
  
  /**
-@@ -483,17 +499,8 @@
+@@ -483,17 +501,8 @@
  	if (ret)
  		return ret;
  
@@ -77,7 +94,7 @@ diff --git a/drivers/base/power/clock_ops.c b/drivers/base/power/clock_ops.c
  
  	pm_clk_op_unlock(psd, &flags);
  
-@@ -521,12 +528,19 @@
+@@ -521,12 +530,22 @@
  	if (ret)
  		return ret;
  
@@ -85,10 +102,13 @@ diff --git a/drivers/base/power/clock_ops.c b/drivers/base/power/clock_ops.c
 -		__pm_clk_enable(dev, ce);
 +	ret = 0;
 +	list_for_each_entry(ce, &psd->clock_list, node) {
++		ce->resume_enabled = ce->status == PCE_STATUS_ACQUIRED ||
++				     ce->status == PCE_STATUS_PREPARED;
 +		ret = __pm_clk_enable(dev, ce);
 +		if (ret) {
 +			list_for_each_entry_continue_reverse(ce, &psd->clock_list, node)
-+				__pm_clk_disable(ce);
++				if (ce->resume_enabled)
++					__pm_clk_disable(ce);
 +			break;
 +		}
 +	}

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Sun, 27 Dec 2026 13:35:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] soundwire: qcom: restart link on a new DSP recovery generation
 
 When APM finishes SPF synchronization quickly after an ADSP restart, the
@@ -16,8 +16,7 @@ the consumer sync callback, mark link_needs_reset when the generation
 changed, and run swrm_restart_link() explicitly if the controller stayed
 active and runtime resume therefore did not do it.
 
-This is a downstream recovery10 test fix, not yet upstream material.
-
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
 diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 --- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c

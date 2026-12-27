@@ -1,10 +1,10 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Sun, 27 Dec 2026 01:45:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] ASoC: qcom: q6dsp-lpass-clocks: re-request prepared clocks before consumers
 
-On an active capture PDR with 0049 (stop the DSP before subdevices),
-the ADSP now stops and restarts cleanly, but the TX SoundWire controller
+On an active capture PDR, stopping the DSP before subdevice teardown
+let the ADSP stop and restart cleanly, but the TX SoundWire controller
 (6d30000) cannot start its frame generator.  The active TX macro stayed
 runtime active across the DSP stop, so its q6prm clocks were still
 prepared in the CCF when SoundWire resumed: clk_prepare_enable() only
@@ -19,8 +19,7 @@ prepared clock after SPF is ready, before waking the SoundWire and macro
 consumers.  This keeps the hardware clock votes valid even when CCF's
 prepare count never reaches zero, without changing normal clock counts.
 
-This is a downstream recovery10 test fix, not yet upstream material.
-
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
 diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 --- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c

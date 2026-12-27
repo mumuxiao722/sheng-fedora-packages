@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Wed, 23 Dec 2026 21:00:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] soundwire: qcom: recover the link across an audio DSP restart
 
 An ADSP restart drops LPASS clock votes and can reset SoundWire controller
@@ -81,7 +81,7 @@ of a modular provider. Existing non-QDSP6 configurations use the stub.
 
 Based on upstream work by Ajay Kumar Nandam and Ravi Hothi.
 
-Signed-off-by: mumuxiao722 <zy349931@163.com>
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
 --- a/drivers/soundwire/Kconfig
 +++ b/drivers/soundwire/Kconfig

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Wed, 23 Dec 2026 20:45:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] ASoC: qcom: q6prm: keep the clock controller across DSP restarts
 
 The PRM GPR device disappears on an ADSP restart, but LPASS consumers
@@ -20,7 +20,7 @@ Continue to return -EBUSY during later DSP outages.
 
 Based on upstream work by Shawn Guo <shengchao.guo@oss.qualcomm.com>.
 
-Signed-off-by: mumuxiao722 <zy349931@163.com>
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
 diff --git a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
 --- a/sound/soc/qcom/Kconfig

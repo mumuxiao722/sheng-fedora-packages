@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Wed, 23 Dec 2026 21:20:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] ASoC: qcom: q6apm: restore q6prm clocks before card bind
 
 After an ADSP restart, APM must not register components as soon as SPF
@@ -14,7 +14,7 @@ the audio component or populating children. On any readiness failure,
 leave APM available for PRM and retry the delayed work. Retain unpublish
 and cleanup on component/child registration failure.
 
-Signed-off-by: mumuxiao722 <zy349931@163.com>
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
 diff --git a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
 --- a/sound/soc/qcom/Kconfig

@@ -1,7 +1,57 @@
+From 852dcf72454998f92261a1f9e33e61f8da742582 Mon Sep 17 00:00:00 2001
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 09 Feb 2027 17:30:00 +0800
+Subject: [PATCH v4] ASoC: codecs: wcd938x: handle impedance measurement
+ failures
+
+When the impedance ramp does not complete, c1 or x1 is zero and the
+measurement helper leaves zdet at 0.  calc_impedance() then treats that
+as a valid, very low impedance: it can report a mono headphone even
+though nothing is plugged, and a half-measured stereo headset can be
+reported as mono after the second ramp.
+
+Make the measurement helper report whether a valid impedance was
+obtained, check every ramp in the classification path, and abort it on
+the first failure.  Report zero in that case, which the callers already
+treat as "not measured": wcd_mbhc_get_impedance() returns -EINVAL and
+wcd_mbhc_report_plug_insertion() does not turn a headphone into a
+lineout.  The surge protection is re-enabled on every exit path.
+
+Tested on the Xiaomi Pad 6S Pro (sm8550), which has no 3.5mm jack and
+therefore hits this path on every boot: four errors become one warning
+and the jack is no longer classified as mono.  Injected 32 ohm values
+still classify as stereo, and injected floating values are reported as
+an invalid or extension cable.
+
+Fixes: bcee7ed09b8e ("ASoC: codecs: wcd938x: add Multi Button Headset Control support")
+Signed-off-by: Yong Zhang <zy349931@163.com>
+---
+Changes in v4:
+- Rebased onto current mainline (<BASE_HASH>). No functional change since v3.
+- Link to v3: https://lore.kernel.org/r/20261213191504.29210-1-zy349931@163.com
+
+Changes in v3:
+- Make the measurement helper report whether a valid impedance was obtained.
+- Check every ramp in the classification path and abort on the first failure.
+- Report zero on failure, which callers already treat as "not measured".
+- Re-enable surge protection on every exit path.
+- Add Fixes: bcee7ed09b8e ("ASoC: codecs: wcd938x: add Multi Button Headset
+  Control support").
+
+Changes in v2:
+- Rework the fix: make the measurement helper report whether a valid
+  impedance was obtained and abort classification on failure instead of
+  only silencing the ramp error.
+- Keep one warning for the failure instead of one error per ramp.
+
+ sound/soc/codecs/wcd938x.c | 72 +++++++++++++++++++++++++++-----------
+ 1 file changed, 52 insertions(+), 20 deletions(-)
+
 diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
+index 1c4833584b5ef92eea312cd91b464e55cbaf1163..6067b4dfe7f50e18d872d9f2e0c1fab4a179cc05 100644
 --- a/sound/soc/codecs/wcd938x.c
 +++ b/sound/soc/codecs/wcd938x.c
-@@ -2060,9 +2060,9 @@
+@@ -2060,9 +2060,9 @@ static int wcd938x_mbhc_micb_ctrl_threshold_mic(struct snd_soc_component *compon
  	return wcd938x_mbhc_micb_adjust_voltage(component, micb_mv, MIC_BIAS_2);
  }
  
@@ -14,7 +64,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  {
  	struct wcd938x_priv *wcd938x = snd_soc_component_get_drvdata(component);
  	int i;
-@@ -2070,6 +2070,7 @@
+@@ -2070,6 +2070,7 @@ static void wcd938x_mbhc_get_result_params(struct snd_soc_component *component,
  	s16 c1;
  	s32 x1, d1;
  	int32_t denom;
@@ -22,13 +72,13 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  	static const int minCode_param[] = {
  		3277, 1639, 820, 410, 205, 103, 52, 26
  	};
-@@ -2091,16 +2092,19 @@
+@@ -2091,16 +2092,19 @@ static void wcd938x_mbhc_get_result_params(struct snd_soc_component *component,
  		usleep_range(5000, 5050);
  
  	if (!c1 || !x1) {
 -		dev_err(component->dev, "Impedance detect ramp error, c1=%d, x1=0x%x\n",
 -			c1, x1);
-+		dev_dbg(component->dev, "Impedance ramp failed, c1=%d, x1=0x%x\n",
++		dev_warn(component->dev, "Impedance ramp failed, c1=%d, x1=0x%x\n",
 +			 c1, x1);
  		goto ramp_down;
  	}
@@ -46,7 +96,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  
  	dev_dbg(component->dev, "%s: d1=%d, c1=%d, x1=0x%x, z_val=%d (milliohm)\n",
  		__func__, d1, c1, x1, *zdet);
-@@ -2118,14 +2122,17 @@
+@@ -2118,14 +2122,17 @@ ramp_down:
  		if (i == WCD938X_ZDET_NUM_MEASUREMENTS)
  			break;
  	}
@@ -67,7 +117,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  
  	snd_soc_component_write_field(component, WCD938X_MBHC_NEW_ZDET_ANA_CTL,
  				WCD938X_ZDET_MAXV_CTL_MASK, zdet_param->ldo_ctl);
-@@ -2147,7 +2154,8 @@
+@@ -2147,7 +2154,8 @@ static void wcd938x_mbhc_zdet_ramp(struct snd_soc_component *component,
  			   WCD938X_ANA_MBHC_ZDET, 0x80, 0x80);
  	dev_dbg(component->dev, "%s: ramp for HPH_L, noff = %d\n",
  		__func__, zdet_param->noff);
@@ -77,7 +127,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  	regmap_update_bits(wcd938x->regmap,
  			   WCD938X_ANA_MBHC_ZDET, 0x80, 0x00);
  
-@@ -2155,17 +2163,20 @@
+@@ -2155,17 +2163,20 @@ static void wcd938x_mbhc_zdet_ramp(struct snd_soc_component *component,
  
  z_right:
  	if (!zr)
@@ -100,7 +150,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  }
  
  static void wcd938x_wcd_mbhc_qfuse_cal(struct snd_soc_component *component,
-@@ -2196,6 +2207,7 @@
+@@ -2196,6 +2207,7 @@ static void wcd938x_wcd_mbhc_calc_impedance(struct snd_soc_component *component,
  	int32_t z1L, z1R, z1Ls;
  	int zMono, z_diff1, z_diff2;
  	bool is_fsm_disable = false;
@@ -108,7 +158,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  	struct wcd938x_mbhc_zdet_param zdet_param[] = {
  		{4, 0, 4, 0x08, 0x14, 0x18}, /* < 32ohm */
  		{2, 0, 3, 0x18, 0x7C, 0x90}, /* 32ohm < Z < 400ohm */
-@@ -2243,7 +2255,8 @@
+@@ -2243,7 +2255,8 @@ static void wcd938x_wcd_mbhc_calc_impedance(struct snd_soc_component *component,
  	/* First get impedance on Left */
  	d1 = d1_a[1];
  	zdet_param_ptr = &zdet_param[1];
@@ -118,7 +168,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  
  	if (!WCD938X_MBHC_IS_SECOND_RAMP_REQUIRED(z1L))
  		goto left_ch_impedance;
-@@ -2260,7 +2273,8 @@
+@@ -2260,7 +2273,8 @@ static void wcd938x_wcd_mbhc_calc_impedance(struct snd_soc_component *component,
  		zdet_param_ptr = &zdet_param[3];
  		d1 = d1_a[3];
  	}
@@ -128,7 +178,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  
  left_ch_impedance:
  	if ((z1L == WCD938X_ZDET_FLOATING_IMPEDANCE) ||
-@@ -2276,7 +2290,8 @@
+@@ -2276,7 +2290,8 @@ left_ch_impedance:
  		__func__, *zl);
  
  	/* Start of right impedance ramp and calculation */
@@ -138,7 +188,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  	if (WCD938X_MBHC_IS_SECOND_RAMP_REQUIRED(z1R)) {
  		if (((z1R > WCD938X_ZDET_VAL_1200) &&
  			(zdet_param_ptr->noff == 0x6)) ||
-@@ -2294,7 +2309,8 @@
+@@ -2294,7 +2309,8 @@ left_ch_impedance:
  			zdet_param_ptr = &zdet_param[3];
  			d1 = d1_a[3];
  		}
@@ -148,7 +198,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  	}
  right_ch_impedance:
  	if ((z1R == WCD938X_ZDET_FLOATING_IMPEDANCE) ||
-@@ -2330,13 +2346,17 @@
+@@ -2330,13 +2346,17 @@ right_ch_impedance:
  	snd_soc_component_write_field(component, WCD938X_HPH_PA_CTL2,
  				      WCD938X_HPHPA_GND_R_MASK, 1);
  	if (*zl < (WCD938X_ZDET_VAL_32/1000))
@@ -168,7 +218,7 @@ diff --git a/sound/soc/codecs/wcd938x.c b/sound/soc/codecs/wcd938x.c
  	z1Ls /= 1000;
  	wcd938x_wcd_mbhc_qfuse_cal(component, &z1Ls, 0);
  	/* Parallel of left Z and 9 ohm pull down resistor */
-@@ -2353,10 +2373,22 @@
+@@ -2353,10 +2373,22 @@ right_ch_impedance:
  		wcd_mbhc_set_hph_type(wcd938x->wcd_mbhc, WCD_MBHC_HPH_MONO);
  	}
  

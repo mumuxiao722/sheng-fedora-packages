@@ -1,20 +1,56 @@
+From 033ebf07f707179d293d6471610582f5c7fbcbab Mon Sep 17 00:00:00 2001
+From: Yong Zhang <zy349931@163.com>
+Date: Wed, 13 Jan 2027 00:30:00 +0800
+Subject: [PATCH v3] drm/msm/dsi: don't log if the DSI PHY isn't ready
+
+dsi_get_phy() reports "phy driver is not ready" with DRM_DEV_ERROR()
+when the DSI PHY has not probed yet.  Deferred probe is a normal part of
+bringing the display stack up, so a board where the PHY probes after the
+DSI host logs an error on every boot.
+
+Use dev_err_probe() instead: it stays quiet for -EPROBE_DEFER while
+keeping the deferral reason in /sys/kernel/debug/devices_deferred, like
+msm_hdmi_get_phy() does.
+
+Tested on the Xiaomi Pad 6S Pro (sm8550): the message is gone and the
+display still works.
+
+Signed-off-by: Yong Zhang <zy349931@163.com>
+---
+Changes in v3:
+- Rebased onto current mainline (<BASE_HASH>). No functional change since v2.
+- Drop the AI disclosure paragraph from the commit message.
+- Link to v2: https://lore.kernel.org/r/20261213171634.25231-1-zy349931@163.com
+
+Changes in v2:
+- Use dev_err_probe() instead of returning -EPROBE_DEFER directly, so the
+  deferral reason stays in devices_deferred while the error log stays quiet.
+
+ drivers/gpu/drm/msm/dsi/dsi.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
 diff --git a/drivers/gpu/drm/msm/dsi/dsi.c b/drivers/gpu/drm/msm/dsi/dsi.c
-index 3c9f01ed6271..f112c458cb4f 100644
+index 090726be5061f3b0d6e78ca795d4a63084eed14d..35c7ba492caf493a403f1c58f848db39aecda16c 100644
 --- a/drivers/gpu/drm/msm/dsi/dsi.c
 +++ b/drivers/gpu/drm/msm/dsi/dsi.c
-@@ -42,13 +42,11 @@ static int dsi_get_phy(struct msm_dsi *msm_dsi)
+@@ -44,14 +44,14 @@ static int dsi_get_phy(struct msm_dsi *msm_dsi)
  
  	of_node_put(phy_node);
  
 -	if (!phy_pdev) {
 -		DRM_DEV_ERROR(&pdev->dev, "%s: phy driver is not ready\n", __func__);
-+	if (!phy_pdev)
- 		return -EPROBE_DEFER;
+-		return -EPROBE_DEFER;
 -	}
++	if (!phy_pdev)
++		return dev_err_probe(&pdev->dev, -EPROBE_DEFER,
++				     "phy driver is not ready\n");
 +
  	if (!msm_dsi->phy) {
  		put_device(&phy_pdev->dev);
 -		DRM_DEV_ERROR(&pdev->dev, "%s: phy driver is not ready\n", __func__);
- 		return -EPROBE_DEFER;
+-		return -EPROBE_DEFER;
++		return dev_err_probe(&pdev->dev, -EPROBE_DEFER,
++				     "phy driver is not ready\n");
  	}
  
+ 	return 0;

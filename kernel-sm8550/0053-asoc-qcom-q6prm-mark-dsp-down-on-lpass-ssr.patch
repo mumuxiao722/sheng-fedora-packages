@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Sun, 27 Dec 2026 16:10:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] ASoC: qcom: q6prm: mark DSP down on LPASS SSR
 
 During an ADSP crash the glink subdevice removes rpmsg children in
@@ -16,10 +16,10 @@ On QCOM_SSR_BEFORE_SHUTDOWN mark the DSP down before APM depopulation
 starts. Also reject new clock prepares while the DSP is down instead of
 calling into q6prm, and skip releasing clocks already marked lost.
 
-This moves the clock-down bookkeeping before audio teardown; it does not
-change the clock request ABI or claim the teardown errors alone caused
-the earlier active-recording reboot.
+This moves the clock-down bookkeeping before audio teardown and keeps
+the clock request ABI unchanged.
 
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
 diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
 --- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c

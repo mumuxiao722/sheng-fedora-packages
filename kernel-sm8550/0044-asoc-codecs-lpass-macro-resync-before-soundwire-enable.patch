@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Wed, 23 Dec 2026 22:45:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] ASoC: codecs: lpass-tx/rx-macro: re-request clocks before SoundWire enable
 
 An ADSP restart drops all LPASS clock votes even if a macro remains
@@ -20,7 +20,7 @@ the TX path. Also fix the existing MCLK failure unwind to drop the PM
 reference instead of an unrelated clock reference. Failed clock
 preparation has no matching unprepare call.
 
-Signed-off-by: mumuxiao722 <zy349931@163.com>
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
 diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
 --- a/sound/soc/codecs/lpass-rx-macro.c

@@ -1,3 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yong Zhang <zy349931@163.com>
+Date: Wed, 24 Feb 2027 00:30:00 +0800
+Subject: [PATCH] clk: qcom: dispcc-sm8550: park the DSI RCGs before rate changes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The four DSI byte and pixel RCGs in dispcc-sm8550 are fed by the DSI PHY
+PLLs.  When a display mode changes, the OPP/rate path can propagate a new
+rate through an RCG to the PLL while the PLL is still running, so the
+7nm DSI PHY VCO can be reprogrammed while it is active.
+
+Keep the existing assigned-clock-parents and let the DISPCC provider park
+these four RCGs: while an RCG is stopped, cache the requested parent
+source and divider in parked_cfg instead of writing the mux and divider
+while the parent PLL may not be running.  Once CCF prepares the parent
+PLL and enables the RCG, apply the cached configuration in .enable().
+Add CLK_SET_RATE_GATE so a rate change cannot reprogram a PLL that may be
+shared with another active link; a same-rate request still completes.
+
+At probe, use clk_rcg2_shared_no_init_park_ops so .init only reads CFG
+into parked_cfg and does not perform a parking write or update_config()
+while the DSI PHY PLL parent is not running yet.  Runtime disable still
+parks the RCG.
+
+Only drivers/clk/qcom/clk-rcg2.c, clk-rcg.h and dispcc-sm8550.c change.
+No clock core, binding, DTS or v2.9/v2.10 host callback changes are
+needed; the provider change also applies to SM8650 and SAR2130P which use
+the same DISPCC driver.
+
+This is a new single-patch series, replacing the previously posted
+runtime-reparenting v13 series which is being withdrawn separately:
+
+https://lore.kernel.org/r/20261214-rcg-v7-v13-0-be20967942fe@163.com
+
+Signed-off-by: Yong Zhang <zy349931@163.com>
+---
+Rebased onto <BASE_HASH>.
+
+Testing on the patch against mainline c912c0c963de:
+- CCF/RCG KUnit fixture: 5/5 cases pass, covering stopped rate
+  programming, repeated enable/disable, active and shared PLL
+  protection, pixel M/N, failed parent prepare, and a probe test checking
+  that registration performs no CFG/update writes.
+- arm64 and DTB build tests, strict checkpatch, and Fedora 45 kernel
+  builds (releases 19-22) passed.
+- Xiaomi Pad 6S Pro (SM8550, ten-clock downstream DTB): boot and s2idle
+  show zero "rcg didn't update its configuration" warnings; display mode
+  changes, audio playback/recording and suspend/resume pass; ftrace shows
+  disable/unprepare -> PLL set_rate while stopped -> prepare/enable ->
+  RCG enable.
+
+The available hardware is a single-DSI SM8550 tablet, so dual-DSI/shared
+PLL operation, old six-clock DTBs, SM8650/SAR2130P/SM8750 hardware
+regressions, PLL lock/update timing and fault injection remain untested
+on real hardware; the KUnit fixture verifies the CCF/RCG ordering, not
+hardware PLL lock timing.
+
+Yong Zhang (1):
+  clk: qcom: dispcc-sm8550: park the DSI RCGs before rate changes
+
 diff --git a/drivers/clk/qcom/clk-rcg2.c b/drivers/clk/qcom/clk-rcg2.c
 --- a/drivers/clk/qcom/clk-rcg2.c
 +++ b/drivers/clk/qcom/clk-rcg2.c
@@ -176,47 +238,3 @@ diff --git a/drivers/clk/qcom/dispcc-sm8550.c b/drivers/clk/qcom/dispcc-sm8550.c
  	},
  };
  
-diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
---- a/drivers/gpu/drm/msm/dsi/dsi_host.c
-+++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
-@@ -477,34 +477,20 @@
- 	if (!msm_host->byte_src_clk)
- 		return dsi_link_clk_set_rate_6g(msm_host);
- 
--	ret = clk_prepare_enable(msm_host->dsi_pll_byte_clk);
--	if (ret)
--		return ret;
--
--	ret = clk_prepare_enable(msm_host->dsi_pll_pixel_clk);
--	if (ret)
--		goto disable_byte;
--
-+	/* The DISPCC RCGs cache their configuration until link enable. */
- 	ret = clk_set_parent(msm_host->byte_src_clk, msm_host->dsi_pll_byte_clk);
- 	if (ret) {
- 		dev_err(dev, "Failed to parent byte_src -> dsi_pll_byte: %d\n", ret);
--		goto disable_pixel;
-+		return ret;
- 	}
- 
- 	ret = clk_set_parent(msm_host->pixel_src_clk, msm_host->dsi_pll_pixel_clk);
- 	if (ret) {
- 		dev_err(dev, "Failed to parent pixel_src -> dsi_pll_pixel: %d\n", ret);
--		goto disable_pixel;
--	}
--
--	ret = dsi_link_clk_set_rate_6g(msm_host);
--
--disable_pixel:
--	clk_disable_unprepare(msm_host->dsi_pll_pixel_clk);
--disable_byte:
--	clk_disable_unprepare(msm_host->dsi_pll_byte_clk);
--
--	return ret;
-+		return ret;
-+	}
-+
-+	return dsi_link_clk_set_rate_6g(msm_host);
- }
- 
- int dsi_link_clk_enable_6g(struct msm_dsi_host *msm_host)

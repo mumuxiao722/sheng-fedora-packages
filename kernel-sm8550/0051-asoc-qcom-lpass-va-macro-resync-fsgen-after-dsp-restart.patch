@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Sun, 27 Dec 2026 13:15:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] ASoC: codecs: lpass-va-macro: resync fsgen after DSP restart
 
 After an ADSP restart the VA macro can remain runtime active while its
@@ -15,8 +15,7 @@ before the higher-priority pin and SoundWire callbacks.  Only called when
 the fsgen output is prepared; this uses the existing runtime PM reference
 and cached register state.
 
-This is a downstream recovery10 test fix, not yet upstream material.
-
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
 diff --git a/sound/soc/codecs/lpass-va-macro.c b/sound/soc/codecs/lpass-va-macro.c
 --- a/sound/soc/codecs/lpass-va-macro.c

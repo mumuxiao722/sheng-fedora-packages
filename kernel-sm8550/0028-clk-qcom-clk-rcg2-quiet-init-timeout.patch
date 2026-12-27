@@ -1,7 +1,7 @@
-From 2ea6f2bc46179626fa803ef35a2232087ab17c47 Mon Sep 17 00:00:00 2001
+From eee3ae13f09aa1c2c38e8b4fed98f143dce999fa Mon Sep 17 00:00:00 2001
 From: Yong Zhang <zy349931@163.com>
-Date: Mon, 14 Dec 2026 17:55:40 +0800
-Subject: [PATCH v3 2/2] clk: qcom: clk-rcg2: quiet the init-time force-enable
+Date: Wed, 06 Jan 2027 00:30:00 +0800
+Subject: [PATCH v5 2/2] clk: qcom: clk-rcg2: quiet the init-time force-enable
  timeout
 
 clk_rcg2_shared_init() parks a shared RCG on the always-on safe source.
@@ -16,11 +16,27 @@ helper and log the init timeout at debug level.
 Fixes: 01a0a6cc8cfd ("clk: qcom: Park shared RCGs upon registration")
 Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
+Rebased onto <BASE_HASH>.
+
+Changes in v5:
+- Rebased onto a tree containing 0002 (db2fdc637d82, now in clk-next via
+  qcom-clk-for-7.5-2); the revert and quiet patches apply on top of it.
+  No functional change since v4.
+- Link to v4: https://lore.kernel.org/r/20261214-b4-rcg-v4-v4-0-6cb064cb7c16@163.com
+
+Changes in v4:
+- Rebase onto db2fdc637d82 so the revert has the correct base.
+- No code changes since v3.
+
+Changes in v3:
+- Fix the regression reported for v1/v2: park the RCG again and only
+  quiet the init-time timeout.
+
  drivers/clk/qcom/clk-rcg2.c | 22 +++++++++++++++-------
  1 file changed, 15 insertions(+), 7 deletions(-)
 
 diff --git a/drivers/clk/qcom/clk-rcg2.c b/drivers/clk/qcom/clk-rcg2.c
-index c44c51d86..d0231bdb9 100644
+index c44c51d860e1fc464ae54755d0f43c8cae1ce236..d0231bdb94bbacd61dbe8903d3c14a2e404e32be 100644
 --- a/drivers/clk/qcom/clk-rcg2.c
 +++ b/drivers/clk/qcom/clk-rcg2.c
 @@ -1319,7 +1319,7 @@ const struct clk_ops clk_gfx3d_ops = {
@@ -101,6 +117,3 @@ index c44c51d86..d0231bdb9 100644
  
  	return 0;
  }
--- 
-2.56.1
-

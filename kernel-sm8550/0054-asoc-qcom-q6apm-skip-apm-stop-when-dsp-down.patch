@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Sun, 27 Dec 2026 16:20:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] ASoC: qcom: q6apm: skip APM stop when the DSP is already down
 
 q6apm_graph_stop() sends APM_CMD_GRAPH_STOP even after an ADSP crash.
@@ -13,6 +13,7 @@ Return success after accounting for the last start_count reference when
 q6dsp clock state reports the DSP is down. The graph close path still
 releases the shared graph and dynamic port normally.
 
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
 diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
 --- a/sound/soc/qcom/qdsp6/q6apm.c

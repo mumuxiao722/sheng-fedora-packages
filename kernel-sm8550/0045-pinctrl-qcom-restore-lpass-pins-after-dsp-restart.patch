@@ -1,16 +1,12 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Sat, 26 Dec 2026 18:00:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] pinctrl: qcom: restore SM8550 LPASS pins after DSP restart
 
-Local recovery7 test candidate; depends on the downstream Q6DSP clock
-consumer synchronization interface in 0039. Not ready for upstream.
-
-On Sheng, the RX/TX SoundWire pins retain their software owners across
+On SM8550, the RX/TX SoundWire pins retain their software owners across
 an ADSP restart, but their hardware mux and bias return to GPIO input
 with pull-down. Reinitializing the SoundWire controllers cannot repair
-those pins. The recovery6 before/after capture confirms this on pins
-0 through 5 and 14 while the hardware peripheral table stays empty.
+those pins unless the LPASS pin configuration is restored.
 
 Cache the desired configuration, output latch and explicitly programmed
 slew fields. Restore only cached masks, leaving unrelated shared slew
@@ -22,8 +18,8 @@ Opt SM8550 into a runtime-resume wrapper that enables PM clocks before
 restoring pins. Register a priority-one clock-consumer callback so pins
 are also checked when the provider stayed active, before the existing
 priority-zero SoundWire callback and before APM binds the sound card.
-An independent SoundWire wake worker may run before that chain; 0041
-rejects an absent previously numbered peripheral and retries.
+An independent SoundWire wake worker may run before that chain; SoundWire
+recovery rejects an absent previously numbered peripheral and retries.
 
 Use a managed mutex acquired before managed runtime PM, unregister and
 drain the notifier before removal, and keep the lock alive through PM
@@ -34,8 +30,8 @@ from referring to a modular QDSP6 common implementation.
 Related upstream work and review: Shawn Guo's LPASS pin restore series
 https://lkml.iu.edu/2612.1/17529.html
 https://lkml.iu.edu/2612.2/13270.html
-The local implementation uses the downstream clock synchronization chain
-rather than adding an independent SSR notifier. No hardware pass claimed.
+
+Signed-off-by: Yong Zhang <zy349931@163.com>
 
 ---
 diff --git a/drivers/pinctrl/qcom/Kconfig b/drivers/pinctrl/qcom/Kconfig

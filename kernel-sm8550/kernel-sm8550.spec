@@ -33,15 +33,11 @@ Patch8:          0011-arm64-dts-qcom-sm8550-fix-swr2-ports.patch
 Patch9:          0012-arm64-dts-qcom-sm8550-xiaomi-sheng-dmic-rate.patch
 Patch10:         0013-asoc-wcd938x-handle-impedance-failure.patch
 Patch11:         0014-soc-qcom-apr-install-callback-before-probe.patch
-Patch12:         0018-drm-msm-dsi-reparent-after-phy.patch
-Patch13:         0019-arm64-dts-qcom-reparent-dsi-clocks-at-runtime.patch
 Patch14:         0020-asoc-wcd938x-test-inject.patch
 Patch15:         0021-asoc-wcd938x-test-trigger.patch
 Patch16:         0015-clk-core-skip-unused-parent-powerup.patch
 Patch18:         0017-clk-core-orphan-reparent.patch
 Patch19:         0014b-asoc-qcom-q6apm-install-callback-when-ready.patch
-Patch21:         0024-drm-msm-dsi-phy-clean-up-on-vco-prepare-failure.patch
-Patch22:         0027-dt-bindings-display-msm-dsi-controller-allow-runtime-reparenting.patch
 Patch23:         0028-clk-qcom-clk-rcg2-quiet-init-timeout.patch
 
 Patch24:         0029-review-audio-lifetime-and-dsi-errors.patch
@@ -60,7 +56,6 @@ Patch36:         0043-misc-fastrpc-initialize-channel-before-registering-device.
 Patch37:         0044-asoc-codecs-lpass-macro-resync-before-soundwire-enable.patch
 Patch38:         0045-pinctrl-qcom-restore-lpass-pins-after-dsp-restart.patch
 Patch39:         0046-soc-qcom-drain-dynamic-gpr-ports-before-free.patch
-Patch40:         0047-pm-clk-preserve-enabled-clocks-on-resume-error.patch
 Patch41:         0048-debug-audio-teardown-boundaries.patch
 Patch42:         0049-remoteproc-qcom-pas-stop-before-subdevice-teardown.patch
 Patch43:         0050-asoc-qcom-q6dsp-reapply-prepared-clocks-before-consumers.patch
@@ -68,6 +63,8 @@ Patch44:         0051-asoc-qcom-lpass-va-macro-resync-fsgen-after-dsp-restart.pa
 Patch45:         0052-soundwire-qcom-restart-link-on-new-dsp-generation.patch
 Patch46:         0053-asoc-qcom-q6prm-mark-dsp-down-on-lpass-ssr.patch
 Patch47:         0054-asoc-qcom-q6apm-skip-apm-stop-when-dsp-down.patch
+Patch48:         0055-clk-qcom-clk-rcg2-clear-force-enable-bit.patch
+Patch49:         0056-media-i2c-s5kjn1-expose-native-analogue-gain-steps.patch
 
 BuildRequires:   bc bison dwarves diffutils elfutils-devel findutils git-core hmaccalc hostname make openssl-devel perl-interpreter rsync tar which flex bzip2 xz zstd python3 python3-devel python3-pyyaml rust rust-src bindgen rustfmt clippy opencsd-devel net-tools
 BuildRequires:   clang lld llvm ccache patch
@@ -97,7 +94,7 @@ with the same layout as Fedora's kernel-devel.
 
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
-%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P12 -P13 -P14 -P15 -P16 -P18 -P19 -P21 -P22 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -P32 -P33 -P34 -P35 -P36 -P37 -P38 -P39 -P40 -P41 -P42 -P43 -P44 -P45 -P46 -P47 -p1 -F0
+%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P14 -P15 -P16 -P18 -P19 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -P32 -P33 -P34 -P35 -P36 -P37 -P38 -P39 -P41 -P42 -P43 -P44 -P45 -P46 -P47 -P48 -P49 -p1 -F0
 
 # Unpack the out-of-tree v4l2loopback source next to the kernel tree.  Fedora
 # keeps out-of-tree modules inside the kernel package (see
@@ -132,7 +129,7 @@ mkdir -p "$CCACHE_DIR"
 
 make ARCH=arm64 CC="ccache clang" LLVM=1 LOCALVERSION="${LOCALVERSION_FULL}" olddefconfig
 # Fail if dependency resolution drops the requested test configuration.
-for setting in CONFIG_USBIP_CORE=m CONFIG_USBIP_VHCI_HCD=m CONFIG_USBIP_VHCI_HC_PORTS=8 CONFIG_USBIP_VHCI_NR_HCS=1 CONFIG_QCOM_APR=m CONFIG_DEBUG_FS=y CONFIG_DYNAMIC_DEBUG=y; do
+for setting in CONFIG_USBIP_CORE=m CONFIG_USBIP_VHCI_HCD=m CONFIG_USBIP_VHCI_HC_PORTS=8 CONFIG_USBIP_VHCI_NR_HCS=1 CONFIG_QCOM_APR=m CONFIG_QCOM_Q6V5_PAS=m CONFIG_SND_SOC_QDSP6_COMMON=m CONFIG_SND_SOC_QDSP6_APM=m CONFIG_SND_SOC_QDSP6_PRM=m CONFIG_SND_SOC_QDSP6_PRM_LPASS_CLOCKS=m CONFIG_SOUNDWIRE_QCOM=m CONFIG_PINCTRL_LPASS_LPI=m CONFIG_PINCTRL_SM8550_LPASS_LPI=m CONFIG_SND_SOC_LPASS_TX_MACRO=m CONFIG_SND_SOC_LPASS_RX_MACRO=m CONFIG_SND_SOC_LPASS_VA_MACRO=m CONFIG_SND_SOC_LPASS_WSA_MACRO=m CONFIG_SND_SOC_WCD938X=m CONFIG_SND_SOC_WCD938X_SDW=m CONFIG_SND_SOC_WCD_MBHC=m CONFIG_SND_SOC_CS35L43_I2C=m CONFIG_QCOM_FASTRPC=m CONFIG_DEBUG_FS=y CONFIG_DYNAMIC_DEBUG=y CONFIG_FUNCTION_ERROR_INJECTION=y CONFIG_FAULT_INJECTION=y CONFIG_FAULT_INJECTION_DEBUG_FS=y CONFIG_FAIL_FUNCTION=y CONFIG_FAILSLAB=y CONFIG_FAIL_PAGE_ALLOC=y; do
     grep -Fxq "$setting" .config || exit 1
 done
 

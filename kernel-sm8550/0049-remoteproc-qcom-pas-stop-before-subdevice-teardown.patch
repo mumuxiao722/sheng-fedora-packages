@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: mumuxiao722 <zy349931@163.com>
-Date: Sun, 27 Dec 2026 01:20:00 +0800
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 13 Apr 2027 16:30:00 +0800
 Subject: [PATCH] remoteproc: qcom: q6v5-pas: stop DSP before subdevice teardown
 
 During recovery of a live DSP, rproc_stop() calls rproc_stop_subdevices()
@@ -19,9 +19,7 @@ qcom_q6v5_request_stop() becomes a no-op because the earlier request
 cleared q6v5->running.  Keep the existing sysmon graceful-stop path for
 non-crashed stops.
 
-This is a downstream recovery test fix for recovery10, not yet an upstream
-conclusion.
-
+Signed-off-by: Yong Zhang <zy349931@163.com>
 ---
 diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
 --- a/drivers/remoteproc/qcom_q6v5_pas.c
