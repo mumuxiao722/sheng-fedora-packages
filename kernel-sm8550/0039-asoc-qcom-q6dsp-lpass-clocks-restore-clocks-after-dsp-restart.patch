@@ -7,7 +7,10 @@ The audio DSP drops its LPASS clock requests when it stops, while
 consumers can still hold their clocks prepared. Track prepared and lost
 clocks so the PRM driver can restore outstanding requests, skip release
 of lost requests, and retry a partial restore without duplicating votes.
-Only publish DSP readiness after all tracked clocks are restored.
+Only publish DSP readiness after all tracked clocks are restored, and
+leave it ready when there are no lost clocks to restore so consumers
+probing during initial clock-controller registration cannot observe a
+transient -EBUSY.
 
 Serialize prepare/unprepare and restoration, and publish driver data
 before registering clocks. Provide a readiness query with a stub for
@@ -273,7 +276,7 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
  
  		cc->clks[id] = clk;
  
-@@ -174,12 +257,83 @@
+@@ -174,12 +257,81 @@
  			return ret;
  	}
  
@@ -332,8 +335,6 @@ diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6
 +	int i, ret;
 +
 +	guard(device)(dev);
-+
-+	WRITE_ONCE(q6dsp_dsp_ready, false);
 +
 +	cc = dev_get_drvdata(dev);
 +	if (!cc)
