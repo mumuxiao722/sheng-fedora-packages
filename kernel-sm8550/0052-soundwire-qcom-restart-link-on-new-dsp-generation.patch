@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mumuxiao722 <zy349931@163.com>
+Date: Sun, 27 Dec 2026 13:35:00 +0800
+Subject: [PATCH] soundwire: qcom: restart link on a new DSP recovery generation
+
+When APM finishes SPF synchronization quickly after an ADSP restart, the
+SoundWire controller can still be runtime active because its autosuspend
+delay has not expired.  pm_runtime_resume_and_get() then returns without
+running swrm_runtime_resume(), so swrm_restart_link() is skipped while the
+controller registers were reset by the DSP restart.  The sound card binds
+but capture/playback transfers fail with -EIO/-5.
+
+Export a DSP recovery generation counter from q6dsp clocks, increment it
+when the DSP goes down, and remember it in the SoundWire controller.  On
+the consumer sync callback, mark link_needs_reset when the generation
+changed, and run swrm_restart_link() explicitly if the controller stayed
+active and runtime resume therefore did not do it.
+
+This is a downstream recovery10 test fix, not yet upstream material.
+
+---
+diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+--- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
++++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+@@ -49,6 +49,7 @@
+ 
+ /* False while the DSP is down and consumers must not touch LPASS hardware */
+ static bool q6dsp_dsp_ready = true;
++static u32 q6dsp_dsp_generation;
+ static DEFINE_MUTEX(q6dsp_cc_list_lock);
+ static LIST_HEAD(q6dsp_cc_list);
+ static BLOCKING_NOTIFIER_HEAD(q6dsp_clock_notifiers);
+@@ -59,6 +60,12 @@
+ }
+ EXPORT_SYMBOL_GPL(q6dsp_clock_dsp_is_ready);
+ 
++u32 q6dsp_clock_dsp_generation(void)
++{
++	return READ_ONCE(q6dsp_dsp_generation);
++}
++EXPORT_SYMBOL_GPL(q6dsp_clock_dsp_generation);
++
+ int q6dsp_clock_register_notifier(struct notifier_block *nb)
+ {
+ 	return blocking_notifier_chain_register(&q6dsp_clock_notifiers, nb);
+@@ -363,6 +370,8 @@
+ 
+ 	guard(device)(dev);
+ 
++	WRITE_ONCE(q6dsp_dsp_generation, READ_ONCE(q6dsp_dsp_generation) + 1);
++
+ 	cc = dev_get_drvdata(dev);
+ 	if (!cc)
+ 		return;
+diff --git a/include/linux/soc/qcom/q6dsp-lpass-clocks.h b/include/linux/soc/qcom/q6dsp-lpass-clocks.h
+--- a/include/linux/soc/qcom/q6dsp-lpass-clocks.h
++++ b/include/linux/soc/qcom/q6dsp-lpass-clocks.h
+@@ -12,6 +12,7 @@
+ 
+ #if IS_ENABLED(CONFIG_SND_SOC_QDSP6_COMMON)
+ bool q6dsp_clock_dsp_is_ready(void);
++u32 q6dsp_clock_dsp_generation(void);
+ int q6dsp_clock_register_notifier(struct notifier_block *nb);
+ int q6dsp_clock_unregister_notifier(struct notifier_block *nb);
+ int q6dsp_clock_sync_consumers(void);
+@@ -21,6 +22,11 @@
+ 	return true;
+ }
+ 
++static inline u32 q6dsp_clock_dsp_generation(void)
++{
++	return 0;
++}
++
+ static inline int q6dsp_clock_register_notifier(struct notifier_block *nb)
+ {
+ 	return 0;
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -256,6 +256,7 @@
+ 	bool clk_stop_pending;
+ 	bool link_needs_reset;
+ 	struct notifier_block dsp_nb;
++	u32 dsp_generation;
+ };
+ 
+ struct qcom_swrm_data {
+@@ -888,6 +889,8 @@
+ 	return IRQ_HANDLED;
+ }
+ 
++static int swrm_restart_link(struct qcom_swrm_ctrl *ctrl);
++
+ static int qcom_swrm_sync_dsp(struct notifier_block *nb,
+ 			      unsigned long event, void *data)
+ {
+@@ -897,14 +900,31 @@
+ 	if (event != Q6DSP_CLOCKS_SYNC)
+ 		return NOTIFY_DONE;
+ 
++	/*
++	 * The controller can still be runtime active if the DSP recovery
++	 * completes before autosuspend.  In that case runtime resume does not
++	 * run swrm_restart_link(), so force it on a new DSP generation.
++	 */
++	if (ctrl->dsp_generation != q6dsp_clock_dsp_generation()) {
++		ctrl->dsp_generation = q6dsp_clock_dsp_generation();
++		ctrl->link_needs_reset = true;
++	}
++
+ 	ret = pm_runtime_resume_and_get(ctrl->dev);
+ 	if (ret < 0)
+ 		return notifier_from_errno(ret);
+ 
++	if (ctrl->link_needs_reset) {
++		ret = swrm_restart_link(ctrl);
++		if (ret)
++			goto out;
++	}
++
+ 	/* Wait outside the PM callback, while the worker can get an active parent. */
+ 	flush_delayed_work(&ctrl->status_work);
+ 	ret = test_bit(SWRM_IRQ_RECOVERY, &ctrl->recovery_flags) ||
+ 	      test_bit(SWRM_STATUS_PENDING, &ctrl->recovery_flags) ? -EBUSY : 0;
++out:
+ 	pm_runtime_mark_last_busy(ctrl->dev);
+ 	pm_runtime_put_autosuspend(ctrl->dev);
+ 	return notifier_from_errno(ret);
+@@ -2047,6 +2067,7 @@
+ 		ctrl->version & 0xffff);
+ 
+ 	/* The bus and DAIs are initialized before callbacks can reach them. */
++	ctrl->dsp_generation = q6dsp_clock_dsp_generation();
+ 	ctrl->dsp_nb.notifier_call = qcom_swrm_sync_dsp;
+ 	ret = q6dsp_clock_register_notifier(&ctrl->dsp_nb);
+ 	if (ret)
