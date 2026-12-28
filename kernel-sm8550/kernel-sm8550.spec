@@ -8,10 +8,10 @@
 %global DEVICE_NAME sheng
 %global PLATFORM_NAME sm8550
 %global V4L2LOOPBACK_VER 0.15.4
-%global KERNEL_SUFFIX -dsi-apm-review1
+%global KERNEL_SUFFIX -restore1
 
 Version:         %{KERNEL_RPMVER}
-Release:         24.%{DEVICE_NAME}%{?dist}
+Release:         25.%{DEVICE_NAME}%{?dist}
 ExclusiveArch:   aarch64
 Name:            kernel-%{PLATFORM_NAME}
 Summary:         Mainline Linux kernel for %{PLATFORM_NAME} devices (U-Boot boot)
@@ -33,8 +33,6 @@ Patch8:          0011-arm64-dts-qcom-sm8550-fix-swr2-ports.patch
 Patch9:          0012-arm64-dts-qcom-sm8550-xiaomi-sheng-dmic-rate.patch
 Patch10:         0013-asoc-wcd938x-handle-impedance-failure.patch
 Patch11:         0014-soc-qcom-apr-install-callback-before-probe.patch
-Patch14:         0020-asoc-wcd938x-test-inject.patch
-Patch15:         0021-asoc-wcd938x-test-trigger.patch
 Patch16:         0015-clk-core-skip-unused-parent-powerup.patch
 Patch18:         0017-clk-core-orphan-reparent.patch
 Patch19:         0014b-asoc-qcom-q6apm-install-callback-when-ready.patch
@@ -56,7 +54,6 @@ Patch36:         0043-misc-fastrpc-initialize-channel-before-registering-device.
 Patch37:         0044-asoc-codecs-lpass-macro-resync-before-soundwire-enable.patch
 Patch38:         0045-pinctrl-qcom-restore-lpass-pins-after-dsp-restart.patch
 Patch39:         0046-soc-qcom-drain-dynamic-gpr-ports-before-free.patch
-Patch41:         0048-debug-audio-teardown-boundaries.patch
 Patch42:         0049-remoteproc-qcom-pas-stop-before-subdevice-teardown.patch
 Patch43:         0050-asoc-qcom-q6dsp-reapply-prepared-clocks-before-consumers.patch
 Patch44:         0051-asoc-qcom-lpass-va-macro-resync-fsgen-after-dsp-restart.patch
@@ -97,7 +94,7 @@ with the same layout as Fedora's kernel-devel.
 
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
-%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P14 -P15 -P16 -P18 -P19 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -P32 -P33 -P34 -P35 -P36 -P37 -P38 -P39 -P41 -P42 -P43 -P44 -P45 -P46 -P47 -P48 -P49 -P50 -P51 -P52 -p1 -F0
+%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P16 -P18 -P19 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -P32 -P33 -P34 -P35 -P36 -P37 -P38 -P39 -P42 -P43 -P44 -P45 -P46 -P47 -P48 -P49 -P50 -P51 -P52 -p1 -F0
 
 # Unpack the out-of-tree v4l2loopback source next to the kernel tree.  Fedora
 # keeps out-of-tree modules inside the kernel package (see
@@ -116,10 +113,6 @@ sed -i 's/^CONFIG_LOCALVERSION_AUTO=y/CONFIG_LOCALVERSION_AUTO=n/' .config
 
 # Append extra config, then normalize it with olddefconfig.
 cat %{SOURCE2} >> .config
-# QCOM_APR is tristate; keep the APR/GPR bus modular so q6apm/APR fixes can
-# be rebuilt and installed as modules without a full kernel RPM rebuild.
-sed -i '/^CONFIG_QCOM_APR=/d' .config
-echo 'CONFIG_QCOM_APR=m' >> .config
 
 %build
 LOCALVERSION_FULL=$(cat .lkv_suffix)
@@ -131,10 +124,12 @@ export CCACHE_NOHASHDIR="true"
 mkdir -p "$CCACHE_DIR"
 
 make ARCH=arm64 CC="ccache clang" LLVM=1 LOCALVERSION="${LOCALVERSION_FULL}" olddefconfig
-# Fail if dependency resolution drops the requested test configuration.
-for setting in CONFIG_USBIP_CORE=m CONFIG_USBIP_VHCI_HCD=m CONFIG_USBIP_VHCI_HC_PORTS=8 CONFIG_USBIP_VHCI_NR_HCS=1 CONFIG_QCOM_APR=m CONFIG_QCOM_Q6V5_PAS=m CONFIG_SND_SOC_QDSP6_COMMON=m CONFIG_SND_SOC_QDSP6_APM=m CONFIG_SND_SOC_QDSP6_PRM=m CONFIG_SND_SOC_QDSP6_PRM_LPASS_CLOCKS=m CONFIG_SOUNDWIRE_QCOM=m CONFIG_PINCTRL_LPASS_LPI=m CONFIG_PINCTRL_SM8550_LPASS_LPI=m CONFIG_SND_SOC_LPASS_TX_MACRO=m CONFIG_SND_SOC_LPASS_RX_MACRO=m CONFIG_SND_SOC_LPASS_VA_MACRO=m CONFIG_SND_SOC_LPASS_WSA_MACRO=m CONFIG_SND_SOC_WCD938X=m CONFIG_SND_SOC_WCD938X_SDW=m CONFIG_SND_SOC_WCD_MBHC=m CONFIG_SND_SOC_CS35L43_I2C=m CONFIG_QCOM_FASTRPC=m CONFIG_DEBUG_FS=y CONFIG_DYNAMIC_DEBUG=y CONFIG_FUNCTION_ERROR_INJECTION=y CONFIG_FAULT_INJECTION=y CONFIG_FAULT_INJECTION_DEBUG_FS=y CONFIG_FAIL_FUNCTION=y CONFIG_FAILSLAB=y CONFIG_FAIL_PAGE_ALLOC=y; do
+# Fail if dependency resolution drops the requested restore configuration.
+for setting in CONFIG_SECURITY_SELINUX=y CONFIG_SECURITY_SELINUX_DEVELOP=y CONFIG_USBIP_CORE=m CONFIG_USBIP_VHCI_HCD=m CONFIG_USBIP_VHCI_HC_PORTS=8 CONFIG_USBIP_VHCI_NR_HCS=1 CONFIG_QCOM_APR=y CONFIG_VIDEO_S5KJN1_SHENG=m; do
     grep -Fxq "$setting" .config || exit 1
 done
+grep -q '^CONFIG_LSM=.*selinux' .config || exit 1
+! grep -Fxq 'CONFIG_FAULT_INJECTION=y' .config || exit 1
 
 make ARCH=arm64 CC="ccache clang" LLVM=1 LOCALVERSION="${LOCALVERSION_FULL}" \
     -j%{?_smp_build_ncpus} Image modules dtbs
