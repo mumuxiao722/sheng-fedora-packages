@@ -1,0 +1,31 @@
+From: mumuxiao722 <zy349931@163.com>
+Date: Mon, 29 Dec 2026 07:30:00 +0800
+Subject: [PATCH] arm64: dts: qcom: sm8550-xiaomi-sheng: use upstream S5KJN1 parameters
+
+Test the upstream S5KJN1 driver on Sheng by switching the sensor node to
+the upstream MCLK (24 MHz), link frequency (700 MHz), and data-lane
+numbering.
+
+---
+--- a/arch/arm64/boot/dts/qcom/sm8550-xiaomi-sheng.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-xiaomi-sheng.dts
+@@ -977,6 +977,8 @@
+ 		pinctrl-0 = <&cam2_default>, <&cam_rear_reset_default>;
+ 
+ 		clocks = <&camcc CAM_CC_MCLK2_CLK>;
++		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
++		assigned-clock-rates = <24000000>;
+ 
+ 		orientation = <1>;
+ 		rotation = <0>;
+@@ -993,8 +995,8 @@
+ 
+ 		port {
+ 			s5kjn1_ep: endpoint {
+-				data-lanes = <0 1 2 3>;
+-				link-frequencies = /bits/ 64 <857600000>;
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <700000000>;
+ 				remote-endpoint = <&csiphy3_ep>;
+ 			};
+ 		};
