@@ -1,0 +1,62 @@
+From 6d495de87a84e91b938d62a6720da8a806f6d153 Mon Sep 17 00:00:00 2001
+From: Yong Zhang <zy349931@163.com>
+Date: Tue, 09 Mar 2027 15:28:27 +0800
+Subject: [PATCH] media: i2c: s5kjn1: expose analogue gain in register units
+
+The driver shifts the analogue gain by five before programming register
+0x0204. This limits userspace to whole multiples of unity gain. For
+example, the codes for 1x and 2x are 32 and 64, but userspace cannot
+request the intermediate code 48.
+
+Expose register codes directly with a step of one. Keep the same
+register endpoints (32 and 2048) and initial setting (192, or 6x).
+This changes the units of V4L2_CID_ANALOGUE_GAIN. Applications that
+use the old integer scale must multiply their requests by 32.
+
+The sheng driver by map220v also uses register units. Its per-mode
+limits and defaults are separate from this change.
+
+Suggested-by: Hans de Goede <johannes.goede@oss.qualcomm.com>
+Link: https://lists.libcamera.org/pipermail/libcamera-devel/2026-December/064386.html
+Link: https://github.com/map220v/sm8550-mainline/blob/72c2e0906226507f9fe992ec3245c7f9cbd733bd/drivers/media/i2c/s5kjn1-sheng.c
+---
+ drivers/media/i2c/s5kjn1.c | 11 +++++------
+ 1 file changed, 5 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/i2c/s5kjn1.c b/drivers/media/i2c/s5kjn1.c
+index 3b4d052572ca..b80a750f215b 100644
+--- a/drivers/media/i2c/s5kjn1.c
++++ b/drivers/media/i2c/s5kjn1.c
+@@ -34,11 +34,10 @@
+ #define S5KJN1_EXPOSURE_STEP		1
+ 
+ #define S5KJN1_REG_AGAIN		CCI_REG16(0x0204)
+-#define S5KJN1_AGAIN_MIN		1
+-#define S5KJN1_AGAIN_MAX		64
++#define S5KJN1_AGAIN_1X			32
++#define S5KJN1_AGAIN_MAX		(64 * S5KJN1_AGAIN_1X)
+ #define S5KJN1_AGAIN_STEP		1
+-#define S5KJN1_AGAIN_DEFAULT		6
+-#define S5KJN1_AGAIN_SHIFT		5
++#define S5KJN1_AGAIN_DEFAULT		(6 * S5KJN1_AGAIN_1X)
+ 
+ #define S5KJN1_REG_VTS			CCI_REG16(0x0340)
+ #define S5KJN1_VTS_MAX			0xffff
+@@ -769,7 +768,7 @@ static int s5kjn1_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_ANALOGUE_GAIN:
+ 		ret = cci_write(s5kjn1->regmap, S5KJN1_REG_AGAIN,
+-				ctrl->val << S5KJN1_AGAIN_SHIFT, NULL);
++				ctrl->val, NULL);
+ 		break;
+ 	case V4L2_CID_EXPOSURE:
+ 		ret = cci_write(s5kjn1->regmap, S5KJN1_REG_EXPOSURE,
+@@ -844,7 +843,7 @@ static int s5kjn1_init_controls(struct s5kjn1 *s5kjn1)
+ 					   vblank);
+ 
+ 	v4l2_ctrl_new_std(ctrl_hdlr, &s5kjn1_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
+-			  S5KJN1_AGAIN_MIN, S5KJN1_AGAIN_MAX,
++			  S5KJN1_AGAIN_1X, S5KJN1_AGAIN_MAX,
+ 			  S5KJN1_AGAIN_STEP, S5KJN1_AGAIN_DEFAULT);
+ 
+ 	exposure_max = mode->vts - mode->exposure_margin;
