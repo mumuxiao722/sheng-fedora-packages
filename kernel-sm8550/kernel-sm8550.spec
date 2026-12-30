@@ -65,6 +65,7 @@ Patch50:         0057-asoc-qcom-avoid-device-lock-in-ssr-notifier.patch
 Patch51:         0058-asoc-codecs-serialize-va-fsgen-replay.patch
 Patch52:         0059-soundwire-qcom-track-runtime-hclk-reference.patch
 Patch53:         0060-arm64-dts-qcom-sm8550-xiaomi-sheng-use-upstream-s5kjn1.patch
+Patch54:         0061-media-i2c-s5kjn1-expose-native-analogue-gain-steps.patch
 
 BuildRequires:   bc bison dwarves diffutils elfutils-devel findutils git-core hmaccalc hostname make openssl-devel perl-interpreter rsync tar which flex bzip2 xz zstd python3 python3-devel python3-pyyaml rust rust-src bindgen rustfmt clippy opencsd-devel net-tools
 BuildRequires:   clang lld llvm ccache patch
@@ -94,7 +95,7 @@ with the same layout as Fedora's kernel-devel.
 
 %prep
 %setup -q -n sm8550-mainline-%{KERNEL_TAG}
-%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P16 -P18 -P19 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -P32 -P33 -P34 -P35 -P36 -P37 -P38 -P39 -P42 -P43 -P44 -P45 -P46 -P47 -P48 -P50 -P51 -P52 -P53 -p1 -F0
+%patch -P0 -P1 -P2 -P3 -P4 -P5 -P7 -P8 -P9 -P10 -P11 -P16 -P18 -P19 -P23 -P24 -P25 -P26 -P27 -P28 -P29 -P30 -P31 -P32 -P33 -P34 -P35 -P36 -P37 -P38 -P39 -P42 -P43 -P44 -P45 -P46 -P47 -P48 -P50 -P51 -P52 -P53 -P54 -p1 -F0
 
 # Unpack the out-of-tree v4l2loopback source next to the kernel tree.  Fedora
 # keeps out-of-tree modules inside the kernel package (see
